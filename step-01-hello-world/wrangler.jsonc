@@ -1,0 +1,10 @@
+{
+  // The Worker's name. Each step deploys its own Worker, so earlier steps stay live for grading.
+  "name": "learn-mcp-step-01",
+  // The file Wrangler starts from when it bundles the code.
+  "main": "src/index.ts",
+  // The date of Cloudflare's runtime rules we follow. Node.js compatibility is on by default
+  // from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-11-29",
+  "observability": { "enabled": true }
+}

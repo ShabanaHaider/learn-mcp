@@ -1,0 +1,14 @@
+{
+  // The Worker's name. Each step deploys its own Worker, so earlier steps stay live for grading.
+  "name": "learn-mcp-step-03",
+  // The file Wrangler starts from when it bundles the code.
+  "main": "src/index.ts",
+  // The date of Cloudflare's runtime rules we follow. Node.js compatibility is on by default
+  // from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-11-29",
+  "observability": { "enabled": true },
+  // Workers KV: the shared notebook every copy of the Worker can read and write.
+  // The code reaches it as env.NOTES. The id came from "npx wrangler kv namespace create NOTES";
+  // it names the namespace in my Cloudflare account and is not a secret.
+  "kv_namespaces": [{ "binding": "NOTES", "id": "f92b28d2ead34a26801685830eafe463" }]
+}

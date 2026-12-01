@@ -1,0 +1,17 @@
+# Template for local secrets and settings. Copy this file to .dev.vars and fill in real values.
+# .dev.vars is listed in .gitignore, so your real secrets never reach GitHub.
+
+# Better Auth's signing secret: a long random string (at least 32 characters).
+# Make one in PowerShell with:  [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+# Use a different value for the deployed Worker (npx wrangler secret put BETTER_AUTH_SECRET).
+BETTER_AUTH_SECRET=replace-with-a-long-random-string
+
+# Where the local server runs. Overrides the deployed address in wrangler.jsonc.
+BETTER_AUTH_URL=http://localhost:8787
+
+# Neon: the connection string of your "dev" branch (Neon console, your project, Connect,
+# pick the dev branch). It contains the database password, so it lives only here and in
+# the Worker's secrets. The deployed Worker uses the step-05 branch instead:
+#   npx wrangler secret put DATABASE_URL
+# npm run db:migrate, npm run db:seed and npm test all read this value too.
+DATABASE_URL=postgresql://user:password@ep-example-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require

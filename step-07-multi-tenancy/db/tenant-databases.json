@@ -1,0 +1,6 @@
+{
+  "comment": "Every DEDICATED tenant database. npm run db:migrate creates and migrates each one after the shared database; hyperdrive, dev and the tests read this list too. src/db.ts has the same list (DEDICATED_DATABASES); a test checks they match.",
+  "dedicated": [
+    { "binding": "HYPERDRIVE_DEDICATED_1", "database": "stockroom_dedicated_1", "hyperdrive": "learn-mcp-step-07-dedicated-1" }
+  ]
+}

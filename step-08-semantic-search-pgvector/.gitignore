@@ -1,0 +1,2 @@
+# From step 06: the connector role's connection strings (made by npm run db:app-role). Never commit them.
+.secrets/

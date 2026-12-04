@@ -1,0 +1,52 @@
+# Step 08: runs the retrieval question set (step-08-semantic-search-pgvector/evals/retrieval.json)
+# on every push and pull request that touches step 08, with the OFFLINE test embedder: no Cloudflare
+# account, no Neon account and no secrets. A throwaway Postgres with pgvector runs beside the job,
+# the step's migrations build the same tables (and row-level security) as on Neon, and
+# npm run eval:retrieval test fails the build if "found in the top three" or "abstained when it
+# should" drops below evals/pass-marks.json.
+name: Step 08 retrieval eval
+
+on:
+  push:
+    paths: ["step-08-semantic-search-pgvector/**", ".github/workflows/step-08-retrieval.yml"]
+  pull_request:
+    paths: ["step-08-semantic-search-pgvector/**", ".github/workflows/step-08-retrieval.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: neondb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: step-08-semantic-search-pgvector
+    env:
+      # A throwaway database that exists only for this job. Not a secret.
+      DATABASE_URL: postgresql://postgres:ci-only-password@localhost:5432/neondb
+      EMBEDDINGS: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-08-semantic-search-pgvector/package-lock.json
+      - run: npm ci
+      - name: Build the tables (the same migrations as on Neon)
+        run: npm run db:migrate
+      - name: Run the retrieval question set with the test embedder
+        run: npm run eval:retrieval test

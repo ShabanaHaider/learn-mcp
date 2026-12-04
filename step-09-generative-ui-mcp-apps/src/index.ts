@@ -1,0 +1,977 @@
+// Step 09: Stockroom's multi-tenant sales server, now with SCREENS in the chat (MCP Apps).
+// What changed since step 08:
+//   - three React widgets, served as ui:// resources (src/widgets.ts, built from widgets/):
+//       orders table  <- list_orders        (Next / Previous pages call list_orders back)
+//       sales chart   <- get_sales_summary  (the grouping buttons call get_sales_summary back)
+//       order form    <- open_order_form    (new; the Confirm button calls create_order)
+//   - the tool descriptions say which screen each tool shows, so the model picks the table, the
+//     chart or the form from what the person asks
+//   Every call a widget makes goes through the chat app to /mcp with the person's own token, so
+//   it passes the same tenant check as the model's calls: a widget only ever sees its company.
+// Kept from step 08: search_sales_policy, find_products and add_policy_document (pgvector).
+// Kept from step 07: the tenant context and tenant router, list_my_companies, company settings,
+// invite_member, remove_member and the settings resource. Kept from step 06: describe_schema,
+// answer_business_question, compare_designs, list_orders, get_sales_summary, create_order and
+// list_company_members (admins only).
+import { zodReady } from "./zod-first"; // must stay the first import: see zod-first.ts
+import { createMcpHandler } from "agents/mcp/server";
+import { McpServer, type McpRequestContext } from "@modelcontextprotocol/server";
+import { requireMcpAuth } from "@better-auth/mcp";
+import { z } from "zod";
+import { auth, MCP_RESOURCE } from "./auth";
+import { resolveTenant, type TenantContext } from "./tenant";
+import { acceptInvitePage, consentPage, selectCompanyPage, signInPage } from "./pages";
+import { forTenant, type Row } from "./db";
+import { getSettings, updateSettings, type CompanySettings } from "./settings";
+import { CompanyActionError, inviteMember, listMembers, listMyCompanies, removeMember } from "./companies";
+import {
+  createOrder,
+  decodeCursor,
+  listOrders,
+  OrderInputError,
+  orderFormOptions,
+  salesSummary,
+  SUMMARY_GROUPS,
+} from "./orders";
+import {
+  answerQuestion,
+  COMPARISON_NAMES,
+  COMPARISONS,
+  companyHasData,
+  describeSchema,
+  QUESTION_NAMES,
+  QUESTIONS,
+} from "./sales";
+import { addPolicyDocument, findProducts, PolicyInputError, searchPolicies } from "./retrieval";
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
+import { registerWidgets, widgetMeta } from "./widgets";
+
+// A recoverable error the model can act on (fix the input and call again).
+function inputError(text: string) {
+  return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+// A value in a result row: text, a number, or nothing.
+const cell = z.union([z.string(), z.number(), z.null()]);
+const rowSchema = z.record(z.string(), cell);
+
+// A calendar date typed as YYYY-MM-DD. The regex rejects anything else before Postgres sees it.
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use the form YYYY-MM-DD, for example 2026-11-30.");
+
+// Turns rows into short text lines for the model, for example
+// "- product: Basmati Rice 5kg | units: 120 | revenue_pkr: 230400".
+function rowsAsText(rows: Row[]): string {
+  if (rows.length === 0) return "(no rows)";
+  return rows.map((r) => "- " + Object.entries(r).map(([k, v]) => `${k}: ${v ?? "none"}`).join(" | ")).join("\n");
+}
+
+// The same "no data yet" answer from every tool, so the model knows what to tell the person.
+const NO_DATA_HINT =
+  "Your company has no sales data yet. A company admin can load Stockroom's sample data with " +
+  "`npm run db:seed <their email>` in the step-06 folder; then ask again.";
+
+// A database failure becomes a clear, recoverable error instead of a crash. The log line names
+// the tool, the company and Postgres's error code, never the error's text or detail: those can
+// quote row values ("Key (org_id, order_no)=(...)"), and rows never go into logs (lesson 19.10).
+// Every log line carries the company and the request (lesson 18.12), and nothing else of the data.
+function databaseError(tool: string, tenant: TenantContext, error: unknown) {
+  const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "unknown";
+  console.error(JSON.stringify({ event: "database_error", tool, orgId: tenant.orgId, requestId: tenant.requestId, code }));
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: "The sales database could not be reached or returned an error. Try again in a moment; if it keeps failing, tell the user the server's database needs attention.",
+      },
+    ],
+  };
+}
+
+// A refusal for someone whose role doesn't allow the action. Recoverable: the model should tell
+// the person to ask an admin, not retry.
+function forbidden(action: string, tenant: TenantContext) {
+  return inputError(
+    `Forbidden (403): only company admins can ${action}, and your role is ${tenant.role}. ` +
+      "Ask an admin of your company. Don't retry this call.",
+  );
+}
+
+function settingsText(s: CompanySettings): string {
+  const month = new Date(Date.UTC(2026, s.fiscal_year_start_month - 1, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+  return (
+    `- currency: ${s.currency}\n- fiscal year starts: ${month} (month ${s.fiscal_year_start_month})\n` +
+    `- sales threshold (a "large" order): ${s.sales_threshold.toLocaleString("en-US")} ${s.currency}\n` +
+    `- last changed: ${s.updated_at ?? "never (these are the defaults)"}`
+  );
+}
+
+const settingsSchema = z.object({
+  currency: z.string(),
+  fiscal_year_start_month: z.number(),
+  sales_threshold: z.number(),
+  updated_at: z.string().nullable(),
+});
+
+// Builds the server for one request. The tenant context was resolved before we got here (see
+// handleMcp below) and arrives in ctx.authInfo, so every tool and resource works for that one
+// company only. It is the ONLY source of the company: no tool input can change it.
+function createServer(ctx: McpRequestContext): McpServer {
+  const tenant = ctx.authInfo?.extra?.tenant as TenantContext | undefined;
+  // handleMcp never calls the MCP handler without a tenant, so this is a programming error.
+  if (!tenant) throw new Error("createServer was called without a tenant context");
+
+  const server = new McpServer({ name: "learn-mcp-step-09", version: "1.0.0" });
+
+  // Step 09: the three widget pages (ui:// resources). The tools below point to them.
+  registerWidgets(server);
+
+  // ---- describe_schema ----------------------------------------------------------
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe the sales database",
+      description:
+        "Describe Stockroom's sales database: its tables (categories, customers, products, orders, order_items), " +
+        "each table's columns, primary keys, foreign keys, unique and check rules, and how many rows the user's company has in each. " +
+        "Use this when the user asks how the data is organised, what a table or column means, how tables relate, " +
+        "or why the design is normalized. It returns the design, not sales figures: use answer_business_question for those.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        tables: z.array(
+          z.object({
+            name: z.string(),
+            description: z.string().nullable(),
+            yourRows: z.number(),
+            columns: z.array(
+              z.object({ name: z.string(), type: z.string(), required: z.boolean(), description: z.string().nullable() }),
+            ),
+            constraints: z.array(z.object({ name: z.string(), kind: z.string(), definition: z.string() })),
+          }),
+        ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      try {
+        const tables = await forTenant(tenant, (db) => describeSchema(db, tenant.orgId));
+        const text = tables
+          .map(
+            (t) =>
+              `## ${t.name} (${t.yourRows} rows in your company)\n${t.description ?? ""}\n` +
+              `Columns: ${t.columns.map((c) => `${c.name} ${c.type}${c.required ? "" : " (optional)"}`).join(", ")}\n` +
+              `Rules:\n${t.constraints.map((c) => `- ${c.kind}: ${c.definition}`).join("\n")}`,
+          )
+          .join("\n\n");
+        return { content: [{ type: "text", text }], structuredContent: { tables } };
+      } catch (error) {
+        return databaseError("describe_schema", tenant, error);
+      }
+    },
+  );
+
+  // ---- answer_business_question --------------------------------------------------
+  const questionList = QUESTION_NAMES.map((name) => `${name} (${QUESTIONS[name].title})`).join("; ");
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer a sales question",
+      description:
+        "Answer a question about the user's company's sales from the database, by choosing one of ten fixed, reviewed questions: " +
+        `${questionList}. ` +
+        "Amounts are in Pakistani rupees (PKR). Optionally limit the period with start_date and end_date (YYYY-MM-DD, both inclusive); " +
+        "for example 'last month' in December 2026 is start_date 2026-11-01, end_date 2026-11-30. " +
+        "For inactive_customers, end_date is the 'as of' date (default today). " +
+        "Use this for any sales figure; never guess numbers. If no listed question fits, say so instead of stretching one.",
+      inputSchema: z.object({
+        question: z.enum(QUESTION_NAMES).describe("Which question to answer."),
+        start_date: isoDate.optional().describe("First day of the period, YYYY-MM-DD. Leave out for no start limit."),
+        end_date: isoDate.optional().describe("Last day of the period, YYYY-MM-DD. Leave out for no end limit."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .default(10)
+          .describe("For top_products and best_customers: how many to return, 1 to 25. Defaults to 10."),
+      }),
+      outputSchema: z.object({
+        question: z.string(),
+        title: z.string(),
+        period: z.object({ start_date: z.string().nullable(), end_date: z.string().nullable() }),
+        rows: z.array(rowSchema),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ question, start_date, end_date, limit }) => {
+      if (start_date && end_date && start_date > end_date) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `start_date (${start_date}) is after end_date (${end_date}). Swap them and try again.` }],
+        };
+      }
+      try {
+        const { rows, hasData } = await forTenant(tenant, async (db) => ({
+          rows: await answerQuestion(db, question, {
+            orgId: tenant.orgId,
+            startDate: start_date ?? null,
+            endDate: end_date ?? null,
+            limit,
+          }),
+          hasData: await companyHasData(db, tenant.orgId),
+        }));
+        const title = QUESTIONS[question].title;
+        const period = { start_date: start_date ?? null, end_date: end_date ?? null };
+        const periodText = start_date || end_date ? `from ${start_date ?? "the start"} to ${end_date ?? "the latest order"}` : "all time";
+        const text = hasData
+          ? `${title}, ${periodText} (amounts in PKR):\n${rowsAsText(rows)}`
+          : NO_DATA_HINT;
+        return { content: [{ type: "text", text }], structuredContent: { question, title, period, rows } };
+      } catch (error) {
+        return databaseError("answer_business_question", tenant, error);
+      }
+    },
+  );
+
+  // ---- compare_designs ------------------------------------------------------------
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare the flat spreadsheet with the normalized design",
+      description:
+        "Run one question against the original flat sales spreadsheet (staging.flat_sales, the sample import with customer and product details " +
+        "repeated on every row) and against the normalized 3NF tables, and report the differences and the anomalies the flat design causes. " +
+        "Questions: customer_count (how many customers), customer_cities (customers whose name or city disagrees between rows), " +
+        "revenue_by_customer (totals per customer), product_prices (products seen at several prices). " +
+        "Use this when the user asks why the data was normalized, why the old spreadsheet gave odd answers, or what normal forms fix.",
+      inputSchema: z.object({
+        question: z.enum(COMPARISON_NAMES).describe("Which question to run on both designs."),
+      }),
+      outputSchema: z.object({
+        question: z.string(),
+        flat: z.array(rowSchema),
+        normalized: z.array(rowSchema),
+        differences: z.array(z.string()),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ question }) => {
+      try {
+        const { comparison, hasData } = await forTenant(tenant, async (db) => ({
+          comparison: await COMPARISONS[question](db, tenant.orgId),
+          hasData: await companyHasData(db, tenant.orgId),
+        }));
+        const text =
+          `Flat spreadsheet (sample import):\n${rowsAsText(comparison.flat)}\n\n` +
+          `Normalized tables (your company):\n${hasData ? rowsAsText(comparison.normalized) : NO_DATA_HINT}\n\n` +
+          `Differences:\n${comparison.differences.map((d) => `- ${d}`).join("\n")}`;
+        return { content: [{ type: "text", text }], structuredContent: { question, ...comparison } };
+      } catch (error) {
+        return databaseError("compare_designs", tenant, error);
+      }
+    },
+  );
+
+  // ---- list_orders -----------------------------------------------------------------
+  // Step 09: registerAppTool is registerTool plus the widget pointer (_meta.ui.resourceUri, and
+  // the older "ui/resourceUri" key for hosts that still read it).
+  registerAppTool(
+    server,
+    "list_orders",
+    {
+      title: "List orders, page by page",
+      description:
+        "Show the user's company's sales orders as an interactive TABLE in the chat (the orders table screen), newest first, one page " +
+        "at a time, with Next and Previous buttons. Use it when the user wants to see, look up, browse or check particular orders " +
+        "(\"show me last week's orders\", \"orders from Hassan Wholesale\", \"which orders had basmati rice?\"). " +
+        "Each order shows its number, date, customer, city, " +
+        "items, units and total in PKR. Optional filters: start_date and end_date (YYYY-MM-DD, inclusive), customer (part of the customer's " +
+        "name or email) and product (part of a product name: orders that include it). Every page also says how many orders match in total " +
+        "and their combined value. If next_cursor is not null there are more orders: call again with the same filters and cursor set to it. " +
+        "For totals, trends, rankings or a chart use get_sales_summary instead; never page through everything to add it up.",
+      inputSchema: z.object({
+        start_date: isoDate.optional().describe("First day, YYYY-MM-DD. Leave out for no start limit."),
+        end_date: isoDate.optional().describe("Last day, YYYY-MM-DD. Leave out for no end limit."),
+        customer: z.string().trim().min(1).max(100).optional().describe("Only orders whose customer's name or email contains this text."),
+        product: z.string().trim().min(1).max(100).optional().describe("Only orders that include a product whose name contains this text."),
+        page_size: z.number().int().min(1).max(50).default(10).describe("Orders per page, 1 to 50. Defaults to 10."),
+        cursor: z.string().max(200).optional().describe("next_cursor from the previous page. Leave out for the first page."),
+      }),
+      outputSchema: z.object({
+        orders: z.array(rowSchema),
+        next_cursor: z.string().nullable(),
+        matching_orders: z.number(),
+        matching_total_pkr: z.number(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      _meta: widgetMeta("orders-table"),
+    },
+    async ({ start_date, end_date, customer, product, page_size, cursor }) => {
+      if (start_date && end_date && start_date > end_date) {
+        return inputError(`start_date (${start_date}) is after end_date (${end_date}). Swap them and try again.`);
+      }
+      const position = cursor ? decodeCursor(cursor) : null;
+      if (cursor && !position) {
+        return inputError("That cursor isn't valid. Call list_orders again without a cursor to start from the first page.");
+      }
+      try {
+        const page = await forTenant(tenant, (db) =>
+          listOrders(
+            db,
+            { orgId: tenant.orgId, startDate: start_date ?? null, endDate: end_date ?? null, customer: customer ?? null, product: product ?? null },
+            page_size,
+            position,
+          ),
+        );
+        const text =
+          page.matching_orders === 0
+            ? "No orders match those filters."
+            : `${page.matching_orders} order(s) match, worth ${page.matching_total_pkr.toLocaleString("en-US")} PKR in total. ` +
+              `This page has ${page.orders.length}:\n${rowsAsText(page.orders)}\n` +
+              (page.next_cursor ? `More orders: call again with cursor "${page.next_cursor}".` : "That is the last page.");
+        return { content: [{ type: "text", text }], structuredContent: { ...page } };
+      } catch (error) {
+        return databaseError("list_orders", tenant, error);
+      }
+    },
+  );
+
+  // ---- get_sales_summary -------------------------------------------------------------
+  registerAppTool(
+    server,
+    "get_sales_summary",
+    {
+      title: "Sales totals by month, product, customer or category",
+      description:
+        "Show the user's company's sales as a BAR CHART in the chat (the sales chart screen), with buttons to regroup it. Use it when " +
+        "the user asks how sales are going, for a trend, a comparison, a ranking, a chart or a graph (\"chart sales by month this " +
+        "year\", \"which products sell best?\", \"top customers in November\"). " +
+        "It totals sales for a period, grouped by month, product, customer or category: orders, units and revenue (PKR) " +
+        "per group, plus the grand total for the whole period. Months are newest first; the other groups are ranked by revenue. " +
+        "limit says how many groups to return (the grand total always covers everything). Dates are YYYY-MM-DD and inclusive; " +
+        "for example 'this year' in December 2026 is start_date 2026-01-01, end_date 2026-12-31. Use this for totals, trends and " +
+        "rankings; never add up pages of list_orders.",
+      inputSchema: z.object({
+        group_by: z.enum(SUMMARY_GROUPS).describe("How to group the totals: month, product, customer or category."),
+        start_date: isoDate.optional().describe("First day, YYYY-MM-DD. Leave out for no start limit."),
+        end_date: isoDate.optional().describe("Last day, YYYY-MM-DD. Leave out for no end limit."),
+        limit: z.number().int().min(1).max(36).default(12).describe("How many groups to return, 1 to 36. Defaults to 12."),
+      }),
+      outputSchema: z.object({
+        group_by: z.string(),
+        period: z.object({ start_date: z.string().nullable(), end_date: z.string().nullable() }),
+        groups: z.array(rowSchema),
+        total: rowSchema,
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      _meta: widgetMeta("sales-chart"),
+    },
+    async ({ group_by, start_date, end_date, limit }) => {
+      if (start_date && end_date && start_date > end_date) {
+        return inputError(`start_date (${start_date}) is after end_date (${end_date}). Swap them and try again.`);
+      }
+      try {
+        const { groups, total } = await forTenant(tenant, (db) =>
+          salesSummary(db, group_by, { orgId: tenant.orgId, startDate: start_date ?? null, endDate: end_date ?? null, limit }),
+        );
+        const period = { start_date: start_date ?? null, end_date: end_date ?? null };
+        const periodText = start_date || end_date ? `from ${start_date ?? "the start"} to ${end_date ?? "the latest order"}` : "all time";
+        const text =
+          Number(total.orders ?? 0) === 0
+            ? `No sales ${periodText}.`
+            : `Sales by ${group_by}, ${periodText} (PKR). Grand total: ${Number(total.revenue_pkr).toLocaleString("en-US")} PKR ` +
+              `from ${total.orders} orders.\n${rowsAsText(groups)}`;
+        return { content: [{ type: "text", text }], structuredContent: { group_by, period, groups, total } };
+      } catch (error) {
+        return databaseError("get_sales_summary", tenant, error);
+      }
+    },
+  );
+
+  // ---- create_order ---------------------------------------------------------------
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create a sales order",
+      description:
+        "Record a new sales order for the user's company: one customer and one or more products with quantities. " +
+        "The customer is given by email or exact name, each product by its exact name. Prices are NOT taken from the request: " +
+        "each line is charged at the product's current list price, copied in by the database. The order number (SO-...) is assigned " +
+        "automatically and the date defaults to today. Everything is saved together or not at all. If a customer or product isn't " +
+        "found, the error lists the valid names; fix the request and call again. Confirm the customer, products and quantities " +
+        "with the user before calling, and call it once per order (a repeated call creates a second order). " +
+          "When the user asks for a new order in the chat, even with every detail given, do NOT call this tool first: show the " +
+          "order form with open_order_form, pre-filled with what they said, so they can check it and confirm; the form calls this " +
+          "tool when they click Confirm. Call it directly only if the user has already seen the exact order and said yes to it.",
+      inputSchema: z.object({
+        customer: z.string().trim().min(1).max(120).describe("The customer's email or exact name, for example Hassan Wholesale."),
+        items: z
+          .array(
+            z.object({
+              product: z.string().trim().min(1).max(120).describe("The exact product name, for example Basmati Rice 5kg."),
+              quantity: z.number().int().min(1).max(10000).describe("How many units, 1 to 10,000."),
+            }),
+          )
+          .min(1)
+          .max(25)
+          .refine(
+            (items) => new Set(items.map((i) => i.product.trim().toLowerCase())).size === items.length,
+            "Each product may appear only once: add the quantities together into one line.",
+          )
+          .describe("The order lines, 1 to 25, each product once."),
+        order_date: isoDate.optional().describe("The order date, YYYY-MM-DD. Leave out for today. Can't be in the future."),
+      }),
+      outputSchema: z.object({
+        order_no: z.string(),
+        order_date: z.string(),
+        customer: z.object({ name: z.string(), email: z.string(), city: z.string() }),
+        lines: z.array(
+          z.object({ product: z.string(), quantity: z.number(), unit_price_pkr: z.number(), line_total_pkr: z.number() }),
+        ),
+        total_pkr: z.number(),
+      }),
+      // It adds a row and changes nothing that exists (not destructive), but calling it twice
+      // makes two orders (not idempotent).
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ customer, items, order_date }) => {
+      // Pakistan is ahead of UTC, so "today" there can be tomorrow in UTC: allow one day of slack.
+      const latest = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      if (order_date && (order_date > latest || order_date < "2000-01-01")) {
+        return inputError(`order_date ${order_date} isn't allowed: use a date between 2000-01-01 and today.`);
+      }
+      try {
+        const order = await forTenant(tenant, (db) => createOrder(db, tenant.orgId, { customer, items, orderDate: order_date ?? null }), {
+          write: true,
+        });
+        const text =
+          `Created order ${order.order_no} on ${order.order_date} for ${order.customer.name} (${order.customer.city}):\n` +
+          order.lines.map((l) => `- ${l.product}: ${l.quantity} x ${l.unit_price_pkr} = ${l.line_total_pkr} PKR`).join("\n") +
+          `\nTotal: ${order.total_pkr.toLocaleString("en-US")} PKR.`;
+        console.log(JSON.stringify({ event: "order_created", orgId: tenant.orgId, userId: tenant.userId, requestId: tenant.requestId })); // no row values in logs
+        return { content: [{ type: "text", text }], structuredContent: { ...order } };
+      } catch (error) {
+        if (error instanceof OrderInputError) return inputError(`${error.message} Nothing was saved.`);
+        return databaseError("create_order", tenant, error);
+      }
+    },
+  );
+
+  // ---- open_order_form (step 09) --------------------------------------------------
+  // Read-only: it only fetches the choices for the form. The order is created later by the
+  // form itself, which calls create_order through the chat app when the person confirms.
+  registerAppTool(
+    server,
+    "open_order_form",
+    {
+      title: "Open the order form",
+      description:
+        "Show an ORDER-ENTRY FORM in the chat (the order form screen), where the user picks a customer and products from their " +
+        "company's own lists, sets quantities, sees an estimated total, reviews and confirms. The form then creates the order " +
+        "itself (with create_order), so do NOT call create_order for the same order afterwards. Use it when the user wants to " +
+        "create, enter, place or record an order (\"I want to enter a new order\", \"open the order form\", \"new order for " +
+        "Lahore Traders: 5 bags of rice\"), ALWAYS before create_order, including when they gave every " +
+        "detail. Pre-fill it with what the user said: customer (exact name) and " +
+        "items (exact product names and quantities) from what the user already said. Opening the form saves nothing.",
+      inputSchema: z.object({
+        customer: z.string().trim().min(1).max(120).optional().describe("Pre-fill: the customer's exact name, if the user said it."),
+        items: z
+          .array(
+            z.object({
+              product: z.string().trim().min(1).max(120).describe("The exact product name."),
+              quantity: z.number().int().min(1).max(10000).describe("How many units, 1 to 10,000."),
+            }),
+          )
+          .max(25)
+          .optional()
+          .describe("Pre-fill: the products and quantities the user already mentioned."),
+      }),
+      outputSchema: z.object({
+        customers: z.array(z.object({ name: z.string(), email: z.string(), city: z.string() })),
+        products: z.array(z.object({ name: z.string(), category: z.string(), list_price_pkr: z.number() })),
+        more_customers: z.boolean(),
+        more_products: z.boolean(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      _meta: widgetMeta("order-form"),
+    },
+    async () => {
+      try {
+        const options = await forTenant(tenant, (db) => orderFormOptions(db, tenant.orgId));
+        if (options.customers.length === 0 || options.products.length === 0) {
+          return { content: [{ type: "text", text: NO_DATA_HINT }], structuredContent: { ...options } };
+        }
+        // The text is what the model (and a host without screens) sees: the same choices, briefly.
+        const text =
+          "The order form is open for the user to fill in and confirm; it creates the order itself, so don't call create_order " +
+          "for it. If this app shows no form, ask the user for the customer, products and quantities, then call create_order.\n" +
+          `Customers: ${options.customers.map((c) => c.name).join(", ")}${options.more_customers ? ", and more" : ""}.\n` +
+          `Products (list price, PKR): ${options.products.map((p) => `${p.name} (${p.list_price_pkr})`).join(", ")}` +
+          `${options.more_products ? ", and more" : ""}.`;
+        return { content: [{ type: "text", text }], structuredContent: { ...options } };
+      } catch (error) {
+        return databaseError("open_order_form", tenant, error);
+      }
+    },
+  );
+
+  // ==== Step 07: companies, members and settings ====================================
+  // Every one of these works on the caller's own company, from the tenant context. None takes
+  // a company or user ID: to work in another company, the person reconnects and picks it.
+
+  // ---- list_my_companies --------------------------------------------------------
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List the companies the signed-in user belongs to, with their role in each, and which one this connection is working in " +
+        "(current). This connection always works in exactly one company. To work in another company, the user must disconnect " +
+        "and reconnect Stockroom in their app and choose that company when asked; no tool can switch companies.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        companies: z.array(z.object({ name: z.string(), role: z.string(), joined_at: z.string(), current: z.boolean() })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const companies = await listMyCompanies(tenant);
+      const current = companies.find((c) => c.current)?.name ?? "your company";
+      const text =
+        `You belong to ${companies.length} company(ies):\n` +
+        companies.map((c) => `- ${c.name} (${c.role})${c.current ? "  <- this connection" : ""}`).join("\n") +
+        `\nThis connection works in ${current} only.` +
+        (companies.length > 1 ? " To work in another one, reconnect Stockroom in your app and choose it when asked." : "");
+      return { content: [{ type: "text", text }], structuredContent: { companies } };
+    },
+  );
+
+  // ---- get_company_settings -----------------------------------------------------
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get company settings",
+      description:
+        "Show the user's company's settings: its reporting currency, the month its financial year starts, and its sales threshold " +
+        "(orders at or above it count as large). Any member may read them. Use this before answering questions that depend on " +
+        "the company's financial year or currency.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ settings: settingsSchema, from: z.enum(["cache", "database"]) }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      try {
+        const { settings, from } = await getSettings(tenant);
+        return { content: [{ type: "text", text: `Your company's settings:\n${settingsText(settings)}` }], structuredContent: { settings, from } };
+      } catch (error) {
+        return databaseError("get_company_settings", tenant, error);
+      }
+    },
+  );
+
+  // ---- update_company_settings: admins only -------------------------------------
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Change company settings",
+      description:
+        "Change one or more of the user's company's settings: currency (a three-letter code such as PKR or USD), " +
+        "fiscal_year_start_month (1 = January ... 7 = July) and sales_threshold (orders at or above it count as large). " +
+        "Leave out a setting to keep it. Only company admins may do this; for members it returns a 403 error, so don't retry it " +
+        "for them. Confirm the new values with the user before calling.",
+      inputSchema: z
+        .object({
+          currency: z
+            .string()
+            .trim()
+            .regex(/^[A-Za-z]{3}$/, "Use a three-letter currency code, such as PKR or USD.")
+            .optional()
+            .describe("Three-letter ISO currency code, for example PKR."),
+          fiscal_year_start_month: z.number().int().min(1).max(12).optional().describe("The month the financial year starts, 1 to 12."),
+          sales_threshold: z
+            .number()
+            .min(0)
+            .max(1_000_000_000)
+            .optional()
+            .describe("Orders at or above this total count as large. 0 to 1,000,000,000."),
+        })
+        .refine((v) => v.currency !== undefined || v.fiscal_year_start_month !== undefined || v.sales_threshold !== undefined, {
+          message: "Give at least one setting to change.",
+        }),
+      outputSchema: z.object({ settings: settingsSchema }),
+      // It overwrites the old values (so "destructive"), and the same call twice gives the same result.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ currency, fiscal_year_start_month, sales_threshold }) => {
+      if (tenant.role !== "admin") return forbidden("change the company's settings", tenant);
+      try {
+        const settings = await updateSettings(tenant, { currency: currency?.toUpperCase(), fiscal_year_start_month, sales_threshold });
+        console.log(JSON.stringify({ event: "settings_updated", orgId: tenant.orgId, userId: tenant.userId, requestId: tenant.requestId }));
+        return {
+          content: [{ type: "text", text: `Saved. Your company's settings are now:\n${settingsText(settings)}` }],
+          structuredContent: { settings },
+        };
+      } catch (error) {
+        return databaseError("update_company_settings", tenant, error);
+      }
+    },
+  );
+
+  // ---- list_company_members: admins only ----------------------------------------
+  server.registerTool(
+    "list_company_members",
+    {
+      title: "List company members",
+      description:
+        "List the people in the signed-in user's company, with each person's name, email, role (admin or member) and join date. " +
+        "Only company admins may use this; for members it returns a 403 error, so don't retry it for them.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        members: z.array(z.object({ name: z.string(), email: z.string(), role: z.string(), joined_at: z.string() })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      if (tenant.role !== "admin") return forbidden("list the company's members", tenant);
+      const members = await listMembers(tenant);
+      const text =
+        `Your company has ${members.length} member(s):\n` +
+        members.map((m) => `- ${m.name} <${m.email}> | ${m.role} | joined ${m.joined_at.slice(0, 10)}`).join("\n");
+      return { content: [{ type: "text", text }], structuredContent: { members } };
+    },
+  );
+
+  // ---- invite_member: admins only -----------------------------------------------
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite someone to the company",
+      description:
+        "Invite a person, by email, to join the user's company as a member or an admin. Returns an invitation link that works for " +
+        "48 hours: give it to the user to send to that person. The person opens it, signs in or creates an account with that same " +
+        "email, and joins; then they connect Stockroom and choose this company. Inviting the same email again replaces the old link. " +
+        "Only company admins may invite; for members it returns a 403 error.",
+      inputSchema: z.object({
+        email: z.email().max(200).describe("The email address of the person to invite."),
+        role: z.enum(["member", "admin"]).default("member").describe("Their role in the company. Defaults to member."),
+      }),
+      outputSchema: z.object({
+        email: z.string(),
+        role: z.string(),
+        company: z.string(),
+        expires_at: z.string(),
+        accept_link: z.string(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ email, role }) => {
+      if (tenant.role !== "admin") return forbidden("invite people", tenant);
+      try {
+        const invitation = await inviteMember(tenant, email, role);
+        console.log(JSON.stringify({ event: "member_invited", orgId: tenant.orgId, userId: tenant.userId, requestId: tenant.requestId }));
+        const text =
+          `Invitation for ${invitation.email} to join ${invitation.company} as ${invitation.role}, valid until ${invitation.expires_at}.\n` +
+          `Send them this link: ${invitation.accept_link}\n` +
+          "They sign in (or create an account) with that email, then connect Stockroom and choose this company.";
+        return { content: [{ type: "text", text }], structuredContent: { ...invitation } };
+      } catch (error) {
+        if (error instanceof CompanyActionError) return inputError(error.message);
+        throw error;
+      }
+    },
+  );
+
+  // ---- remove_member: admins only -----------------------------------------------
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove someone from the company",
+      description:
+        "Remove a person, by email, from the user's company. They lose access on their very next request, in every app they " +
+        "connected, and any open invitation for them is cancelled. Their own personal company is not touched. Admins can't remove " +
+        "themselves. Only company admins may do this; for members it returns a 403 error. This can't be undone with a tool (they " +
+        "would need a new invitation), so confirm the person's email with the user before calling.",
+      inputSchema: z.object({
+        email: z.email().max(200).describe("The email address of the member to remove."),
+      }),
+      outputSchema: z.object({ removed: z.object({ name: z.string(), email: z.string(), role: z.string(), joined_at: z.string() }) }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ email }) => {
+      if (tenant.role !== "admin") return forbidden("remove people", tenant);
+      try {
+        const removed = await removeMember(tenant, email);
+        console.log(JSON.stringify({ event: "member_removed", orgId: tenant.orgId, userId: tenant.userId, requestId: tenant.requestId }));
+        return {
+          content: [{ type: "text", text: `Removed ${removed.name} <${removed.email}> (${removed.role}) from your company. Their next request will be refused.` }],
+          structuredContent: { removed },
+        };
+      } catch (error) {
+        if (error instanceof CompanyActionError) return inputError(error.message);
+        throw error;
+      }
+    },
+  );
+
+  // ==== Step 08: search by meaning ====================================================
+  // All three work on the caller's company only (tenant context -> forTenant -> row-level
+  // security). None takes a company ID, so no argument can point a search at another company.
+
+  // ---- search_sales_policy ---------------------------------------------------------
+  const passageSchema = z.object({
+    document_id: z.string(),
+    title: z.string(),
+    line: z.number(),
+    content: z.string(),
+    similarity: z.number(),
+  });
+  server.registerTool(
+    "search_sales_policy",
+    {
+      title: "Search the company's sales policies",
+      description:
+        "Search the user's company's own sales policy documents (discounts, returns, credit terms and any an admin added) by MEANING, " +
+        "so the user's own words work (\"knock off the price\" finds the discount rules). Returns up to three passages, each one numbered " +
+        "rule with its document title, line and similarity (0 to 1). Use it for any question about what staff or customers are allowed to do. " +
+        "Answer ONLY from the passages returned, and cite each rule you use as (title, line N), for example (Discount policy, line 3). " +
+        "If abstained is true, no rule is close enough: tell the user the company's policies don't cover this and suggest they ask their " +
+        "manager. Never answer a policy question from general knowledge or from another company's rules.",
+      inputSchema: z.object({
+        question: z.string().trim().min(3).max(500).describe("The policy question, in the user's own words."),
+      }),
+      outputSchema: z.object({
+        abstained: z.boolean(),
+        passages: z.array(passageSchema),
+        best_similarity: z.number().nullable(),
+        threshold: z.number(),
+        message: z.string(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ question }) => {
+      try {
+        const search = await searchPolicies(tenant, question);
+        let message: string;
+        if (search.loaded_passages === 0) {
+          message =
+            "Your company has no policy documents loaded yet, so there is nothing to search. Tell the user; a company admin can add one " +
+            "with add_policy_document (or load the samples with npm run embed in the step-09 folder).";
+        } else if (search.abstained) {
+          message =
+            "No policy passage is close enough to this question. Say that the company's policies do not answer it, and suggest asking the " +
+            "manager. Do not guess or answer from general knowledge.";
+        } else {
+          message = "Answer only from these passages, and cite each rule you use as (title, line N).";
+        }
+        const text = search.abstained
+          ? message
+          : `${message}\n` +
+            search.passages
+              .map((p) => `- (${p.title}, line ${p.line}) [similarity ${p.similarity.toFixed(2)}] ${p.content}`)
+              .join("\n");
+        console.log(
+          JSON.stringify({ event: "policy_search", orgId: tenant.orgId, requestId: tenant.requestId, abstained: search.abstained, results: search.passages.length }),
+        ); // never the question or the passages: they are the company's data
+        const { abstained, passages, best_similarity, threshold } = search;
+        return { content: [{ type: "text", text }], structuredContent: { abstained, passages, best_similarity, threshold, message } };
+      } catch (error) {
+        return databaseError("search_sales_policy", tenant, error);
+      }
+    },
+  );
+
+  // ---- find_products -----------------------------------------------------------------
+  server.registerTool(
+    "find_products",
+    {
+      title: "Find products by what they are for",
+      description:
+        "Find products in the user's company's catalogue by meaning, from their descriptions: describe what the customer needs " +
+        "(\"something to wash dishes\", \"cooking fat for parathas\") rather than an exact name. Returns up to five products with category, " +
+        "list price (PKR), description and similarity. If abstained is true, nothing in the catalogue is close: say the company doesn't " +
+        "seem to sell it, rather than offering an unrelated product. Use list_orders or get_sales_summary for sales of a product.",
+      inputSchema: z.object({
+        need: z.string().trim().min(3).max(300).describe("What the customer is looking for, in plain words."),
+      }),
+      outputSchema: z.object({
+        abstained: z.boolean(),
+        products: z.array(
+          z.object({ name: z.string(), category: z.string(), list_price_pkr: z.number(), description: z.string(), similarity: z.number() }),
+        ),
+        best_similarity: z.number().nullable(),
+        threshold: z.number(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ need }) => {
+      try {
+        const found = await findProducts(tenant, need);
+        const text =
+          found.embedded_products === 0
+            ? "No product descriptions are searchable yet for your company. A company admin can run npm run embed in the step-09 folder."
+            : found.abstained
+              ? "No product in the catalogue is close to that. Say the company doesn't seem to sell it; don't offer an unrelated product."
+              : "Closest products:\n" +
+                found.products
+                  .map((p) => `- ${p.name} (${p.category}, ${p.list_price_pkr.toLocaleString("en-US")} PKR) [similarity ${p.similarity.toFixed(2)}]: ${p.description}`)
+                  .join("\n");
+        const { abstained, products, best_similarity, threshold } = found;
+        return { content: [{ type: "text", text }], structuredContent: { abstained, products, best_similarity, threshold } };
+      } catch (error) {
+        return databaseError("find_products", tenant, error);
+      }
+    },
+  );
+
+  // ---- add_policy_document: admins only ----------------------------------------------
+  server.registerTool(
+    "add_policy_document",
+    {
+      title: "Add or replace a policy document",
+      description:
+        "Add a sales policy document to the user's company, or replace the existing one with the same document_id. The text is cut into " +
+        "one passage per rule: write one rule per line, each starting with a number (\"1. ...\") or a dash (\"- ...\"); other lines are " +
+        "ignored. Each rule is embedded and becomes searchable by search_sales_policy straight away, cited by its line number. At most 60 " +
+        "rules, each up to 1,000 characters. Only company admins may do this; for members it returns a 403 error, so don't retry it for " +
+        "them. Replacing a document deletes its old rules, so confirm with the user before replacing one.",
+      inputSchema: z.object({
+        document_id: z
+          .string()
+          .trim()
+          .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "Use lowercase letters, digits and dashes, for example delivery-charges.")
+          .describe("A short name for the document, for example discounts or delivery-charges. The same name replaces that document."),
+        title: z.string().trim().min(3).max(120).describe("The document's title, used in citations, for example Delivery charges policy."),
+        text: z.string().min(1).max(30_000).describe("The document: one rule per line, numbered (1. ...) or with a dash (- ...). Up to 30,000 characters."),
+      }),
+      outputSchema: z.object({
+        document_id: z.string(),
+        title: z.string(),
+        passages: z.number(),
+        replaced: z.boolean(),
+        lines: z.array(z.number()),
+      }),
+      // It replaces an existing document of the same name (destructive), and the same call twice
+      // leaves the same result (idempotent).
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ document_id, title, text }) => {
+      if (tenant.role !== "admin") return forbidden("add or replace policy documents", tenant);
+      try {
+        const saved = await addPolicyDocument(tenant, { document_id, title, text });
+        console.log(JSON.stringify({ event: "policy_document_saved", orgId: tenant.orgId, userId: tenant.userId, requestId: tenant.requestId }));
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `${saved.replaced ? "Replaced" : "Added"} "${saved.title}" (${saved.document_id}): ${saved.passages} rule(s), on lines ` +
+                `${saved.lines.join(", ")}. They are searchable now.`,
+            },
+          ],
+          structuredContent: { ...saved },
+        };
+      } catch (error) {
+        if (error instanceof PolicyInputError) return inputError(`${error.message} Nothing was saved.`);
+        return databaseError("add_policy_document", tenant, error);
+      }
+    },
+  );
+
+  // ---- the company-settings resource --------------------------------------------
+  // The address names NO company: "stockroom://company/settings" means "the caller's company",
+  // resolved from the tenant context. So there is no URI anyone could edit to reach another
+  // company's settings. The answer depends on who asks, so it must never be cached for others
+  // (cacheScope "private").
+  server.registerResource(
+    "company-settings",
+    "stockroom://company/settings",
+    {
+      title: "Company settings",
+      description: "The signed-in user's company settings (currency, fiscal year start month, sales threshold), as JSON.",
+      mimeType: "application/json",
+      cacheHint: { ttlMs: 0, cacheScope: "private" },
+    },
+    async (uri) => {
+      const { settings } = await getSettings(tenant);
+      return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(settings) }] };
+    },
+  );
+
+  return server;
+}
+
+// The handler is created once, when the Worker starts. It holds no request data:
+// for every request at /mcp it calls the factory above to build a fresh server.
+if (!zodReady) throw new Error("zod failed to load");
+const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
+
+// The locked door in front of /mcp. requireMcpAuth checks the access token's signature,
+// issuer, audience (it must be for this server's /mcp), and expiry. With no token, or a bad
+// one, it answers 401 with a WWW-Authenticate header pointing at
+// /.well-known/oauth-protected-resource, which is how Claude and ChatGPT find the sign-in.
+const handleMcp = requireMcpAuth(
+  auth,
+  async (request, claims) => {
+    // One ID per request: it goes into every log line and into the envelope of any background
+    // work this request starts (later steps).
+    const requestId = crypto.randomUUID();
+    let tenant: TenantContext | null;
+    try {
+      tenant = await resolveTenant(claims, requestId);
+    } catch (error) {
+      // The membership table or the tenant directory couldn't be read. Refuse (fail closed)
+      // rather than guess which company or database this request is for.
+      console.error(JSON.stringify({ event: "tenant_unresolved", requestId, error: String(error) }));
+      return Response.json(
+        { jsonrpc: "2.0", error: { code: -32603, message: "The server couldn't check your company right now. Try again shortly." }, id: null },
+        { status: 503 },
+      );
+    }
+    if (!tenant) {
+      // A valid token, but the person is no longer a member of that company.
+      return Response.json(
+        {
+          jsonrpc: "2.0",
+          error: { code: -32001, message: "Forbidden: you are not a member of this company any more. Reconnect to sign in again." },
+          id: null,
+        },
+        { status: 403 },
+      );
+    }
+    const authorization = request.headers.get("Authorization") ?? "";
+    return mcpHandler.fetch(request, {
+      authInfo: {
+        token: authorization.replace(/^(Bearer|DPoP)\s+/i, ""),
+        clientId: tenant.clientId,
+        scopes: typeof claims.scope === "string" ? claims.scope.split(" ") : [],
+        expiresAt: typeof claims.exp === "number" ? claims.exp : undefined,
+        resource: new URL(MCP_RESOURCE),
+        extra: { tenant },
+      },
+    });
+  },
+  { resource: MCP_RESOURCE },
+);
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/mcp") return handleMcp(request);
+    // Some clients look for the sign-in server's details at the site root instead of under
+    // the issuer's path (/api/auth). Answer both with the same document.
+    if (pathname === "/.well-known/oauth-authorization-server") {
+      return auth.handler(new Request(new URL("/.well-known/oauth-authorization-server/api/auth", request.url), request));
+    }
+    // Better Auth's own routes, plus the discovery documents clients read after a 401:
+    // /.well-known/oauth-protected-resource and /.well-known/oauth-authorization-server.
+    if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/")) return auth.handler(request);
+    if (request.method === "GET" && pathname === "/sign-in") return signInPage();
+    if (request.method === "GET" && pathname === "/consent") return consentPage();
+    if (request.method === "GET" && pathname === "/select-company") return selectCompanyPage();
+    if (request.method === "GET" && pathname === "/accept-invite") return acceptInvitePage();
+    if (request.method === "GET" && pathname === "/") {
+      return new Response("Stockroom sales MCP server (step 09). Connect it in Claude or ChatGPT using the /mcp address.\n");
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;

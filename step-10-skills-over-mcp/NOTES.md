@@ -37,9 +37,9 @@ New tools: `update_company_playbook` (admins only: monthly target, up to 10 prod
 
 ## Tests
 
-`npm test`: _( number )_ passed (11 test files) on my own computer (_( date )_), against the step-10-dev branch. Expected: **143** (126 from step 09 + 17 new in `tests/skills.test.ts`). `npm run db:check`: _( 80 )_ checks passed.
+`npm test`: 143 passed (11 test files) on my own computer 5 Dec 2026, against the step-10-dev branch. Expected: **143** (126 from step 09 + 17 new in `tests/skills.test.ts`). `npm run db:check`: _( 80 )_ checks passed.
 
-## Client support (from the [client support matrix](https://modelcontextprotocol.io/extensions/client-matrix), checked _( date )_)
+## Client support (from the [client support matrix](https://modelcontextprotocol.io/extensions/client-matrix), checked 5 Dec 2026
 
 - **Claude:** Skills over MCP public beta since 24 November 2026 (on by default for Pro, Max and Ultra; a Team admin must enable it). **It works in Claude Desktop:** Claude showed "loaded the company-playbook (Stockroom_Step_10) skill" when I updated the playbook (`claude-playbook.png`). Before one review it asked my approval to **read a resource**: that resource is the skill file itself (skills are served as `skill://stockroom/...` resources), and Claude asks first because skill text steers its behaviour. In a later fresh chat, Claude said "Stockroom's built-in monthly review tool wouldn't load" and built the review from the tools directly (see below).
 - **ChatGPT:** listed as **Partial**. In my tests ChatGPT showed no sign of loading a skill (no skill or resource step, only tool calls), but it still knew Indus Retail's playbook (target, terms, sign-off step), so it got the playbook through the tools. The rest of the server works normally in ChatGPT.

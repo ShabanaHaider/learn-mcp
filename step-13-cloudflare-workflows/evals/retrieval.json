@@ -1,0 +1,22 @@
+{
+  "about": "The retrieval question set (book lesson 19.16). Twelve questions, six per company: five that the company's own policies answer, in the user's words rather than the policy's, and one off-topic question the search must abstain on. 'expect' is the document and line the answer must cite (it must be in the top three), or \"abstain\". The two companies have different rules (Hassan Wholesale allows 10% off for a new customer, Indus Retail 5%), so each question also checks the search stays inside its own company. Run: npm run eval:retrieval (real model) or npm run eval:retrieval test (offline test embedder, as CI does).",
+  "companies": {
+    "hassan-wholesale": "policies/hassan-wholesale",
+    "indus-retail": "policies/indus-retail"
+  },
+  "questions": [
+    { "company": "hassan-wholesale", "question": "Can I give a 15% discount to a new customer?", "expect": { "document": "discounts", "line": 3 } },
+    { "company": "hassan-wholesale", "question": "What's our rule for returning items the customer has already opened?", "expect": { "document": "returns", "line": 4 } },
+    { "company": "hassan-wholesale", "question": "How long do customers have to pay an invoice?", "expect": { "document": "credit-terms", "line": 4 } },
+    { "company": "hassan-wholesale", "question": "Who has to sign off on a bigger discount than the normal limit?", "expect": { "document": "discounts", "line": 5 } },
+    { "company": "hassan-wholesale", "question": "Can we refund a customer in cash?", "expect": { "document": "returns", "line": 6 } },
+    { "company": "hassan-wholesale", "question": "What will the weather be like in Lahore tomorrow?", "expect": "abstain" },
+
+    { "company": "indus-retail", "question": "What's the most I can knock off the price for a first-time customer?", "expect": { "document": "discounts", "line": 3 } },
+    { "company": "indus-retail", "question": "A customer opened a box and wants to send it back. Do we accept that?", "expect": { "document": "returns", "line": 4 } },
+    { "company": "indus-retail", "question": "How many days do approved customers get to settle their bills?", "expect": { "document": "credit-terms", "line": 4 } },
+    { "company": "indus-retail", "question": "Who can approve a discount above the normal limit?", "expect": { "document": "discounts", "line": 5 } },
+    { "company": "indus-retail", "question": "How are refunds paid back to customers?", "expect": { "document": "returns", "line": 6 } },
+    { "company": "indus-retail", "question": "Can you recommend a good recipe for chicken karahi?", "expect": "abstain" }
+  ]
+}

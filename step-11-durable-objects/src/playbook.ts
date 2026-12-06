@@ -43,7 +43,10 @@ export function playbookLine(max: number) {
     .trim()
     .min(3, "Each line needs at least 3 characters.")
     .max(max, `Each line can be at most ${max} characters.`)
-    .regex(/^[^\p{Cc}`]+$/u, "A line can't contain line breaks, tabs or backticks (`). Write each point as its own line.");
+    // The control characters are spelled out as a range (the same set as \p{Cc}) because this
+    // pattern is sent to the chat app in the tool's JSON Schema, and ChatGPT's checker seems not to
+    // understand \p{...} classes (with one in step 10 and 11, ChatGPT showed no tools at all).
+    .regex(/^[^\u0000-\u001F\u007F-\u009F`]+$/, "A line can't contain line breaks, tabs or backticks (`). Write each point as its own line.");
 }
 
 const COLUMNS = `monthly_revenue_target::float8 AS monthly_revenue_target, product_terms, sign_off_steps,

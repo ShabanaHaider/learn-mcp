@@ -1279,6 +1279,7 @@ const handleMcp = requireMcpAuth(
     // One ID per request: it goes into every log line and into the envelope of any background
     // work this request starts (later steps).
     const requestId = crypto.randomUUID();
+    const started = Date.now();
     let tenant: TenantContext | null;
     try {
       tenant = await resolveTenant(claims, requestId);
@@ -1302,8 +1303,13 @@ const handleMcp = requireMcpAuth(
         { status: 403 },
       );
     }
+    // One log line when a call arrives and one when it is answered, so `wrangler tail` shows which
+    // MCP method (and which tool) each request was, and how long it took. If a client gives up
+    // waiting, the "mcp_request" line has no matching "mcp_response" line. No arguments are logged.
+    const calls = await describeRpc(request);
+    console.log(JSON.stringify({ event: "mcp_request", requestId, org: tenant.orgId, tier: tenant.tier, calls }));
     const authorization = request.headers.get("Authorization") ?? "";
-    return mcpHandler.fetch(request, {
+    const response = await mcpHandler.fetch(request, {
       authInfo: {
         token: authorization.replace(/^(Bearer|DPoP)\s+/i, ""),
         clientId: tenant.clientId,
@@ -1313,9 +1319,25 @@ const handleMcp = requireMcpAuth(
         extra: { tenant },
       },
     });
+    console.log(JSON.stringify({ event: "mcp_response", requestId, calls, status: response.status, ms: Date.now() - started }));
+    return response;
   },
   { resource: MCP_RESOURCE },
 );
+
+// The JSON-RPC method of each message in a request (and the tool name for tools/call), for the
+// log only. Reads a copy of the body, so the MCP handler still gets the original.
+async function describeRpc(request: Request): Promise<string[]> {
+  if (request.method !== "POST") return [request.method];
+  const body: unknown = await request.clone().json().catch(() => null);
+  const messages = Array.isArray(body) ? body : [body];
+  return messages.map((message) => {
+    if (typeof message !== "object" || message === null) return "unreadable";
+    const { method, params } = message as { method?: unknown; params?: { name?: unknown } };
+    if (typeof method !== "string") return "response";
+    return method === "tools/call" && typeof params?.name === "string" ? `tools/call:${params.name}` : method;
+  });
+}
 
 export default {
   async fetch(request: Request): Promise<Response> {

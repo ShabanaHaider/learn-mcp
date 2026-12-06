@@ -1,0 +1,11 @@
+/* The order form: one line per product (product, quantity, line amount, remove). */
+select.wide { width: 100%; }
+fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 12px 0 0; padding: 8px 10px 10px; }
+legend { font-size: 12px; color: var(--sub); padding: 0 4px; }
+.line { display: grid; grid-template-columns: 1fr 80px 120px auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.line select { min-width: 0; }
+.line .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--sub); }
+@media (max-width: 460px) {
+  .line { grid-template-columns: 1fr 70px auto; }
+  .line .num { display: none; }
+}

@@ -1,0 +1,18 @@
+/* TaskStatus (step 14): the progress bar, the list of stages and the two small tables. */
+.progress-block { margin: 6px 0 10px; }
+.progress {
+  height: 10px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); overflow: hidden;
+}
+.progress span { display: block; height: 100%; background: var(--accent); transition: width 0.4s ease; }
+@media (prefers-reduced-motion: reduce) { .progress span { transition: none; } }
+
+.steps { list-style: none; padding: 0; margin: 6px 0 12px; display: grid; gap: 3px; }
+.steps li { color: var(--sub); }
+.steps li span[aria-hidden] { display: inline-block; width: 1.2em; text-align: center; }
+.steps li.done { color: var(--ink); }
+.steps li.done span[aria-hidden] { color: var(--good); }
+.steps li.now { color: var(--ink); font-weight: 600; }
+.steps li.now span[aria-hidden] { color: var(--accent); }
+
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
+button.danger { border-color: var(--danger); color: var(--danger); font-weight: 600; }

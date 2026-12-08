@@ -1,0 +1,5 @@
+{
+  "about": "The lowest results npm run eval:retrieval accepts, per embedder. If a change makes either number drop below its mark, the script exits with an error and CI fails the build. The test embedder must get every question right. Set the bge-m3 marks from your own measured run (NOTES.md) and only ever raise them.",
+  "test": { "found_in_top_3": 10, "abstained_when_it_should": 2 },
+  "bge-m3": { "found_in_top_3": 10, "abstained_when_it_should": 2 }
+}

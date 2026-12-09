@@ -33,7 +33,7 @@ and `npm run evals:check`: pass.
 
 `npm test` on December 08, 2026, against the step-17-dev branch:342 passed.npm run db:check: 118 passed
 
-CI: _( link to the green run, or "green on …date…" )_. The cross-tenant suite (`tests\tenancy\`) is part of every CI run.
+CI: _ https://github.com/ShabanaHaider/learn-mcp/actions/runs/48298478368 (green on 2026-12-09). The cross-tenant suite (`tests\tenancy\`) is part of every CI run.
 
 ## The architecture check
 

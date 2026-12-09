@@ -1,0 +1,474 @@
+[
+  {
+    "id": 1,
+    "persona": "sales manager",
+    "prompt": "How are sales going this year? Give me a chart by month.",
+    "expect": {
+      "tool": "get_sales_summary",
+      "arguments": {
+        "group_by": "month"
+      },
+      "widget": "ui://stockroom/sales-chart.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 2,
+    "persona": "sales manager",
+    "prompt": "Which products sell best? Show me a ranking.",
+    "expect": {
+      "tool": "get_sales_summary",
+      "arguments": {
+        "group_by": "product"
+      },
+      "widget": "ui://stockroom/sales-chart.html",
+      "alsoAcceptable": [
+        "answer_business_question"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": "Overlap candidate: answer_business_question has top_products."
+  },
+  {
+    "id": 3,
+    "persona": "sales manager",
+    "prompt": "Who were my top 5 customers in November?",
+    "expect": {
+      "tool": "get_sales_summary",
+      "arguments": {
+        "group_by": "customer"
+      },
+      "widget": "ui://stockroom/sales-chart.html",
+      "alsoAcceptable": [
+        "answer_business_question"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": "Overlap candidate: answer_business_question has best_customers."
+  },
+  {
+    "id": 4,
+    "persona": "sales staff",
+    "prompt": "Show me last week's orders from Hassan Wholesale.",
+    "expect": {
+      "tool": "list_orders",
+      "arguments": {
+        "customer": {
+          "contains": "Hassan"
+        }
+      },
+      "widget": "ui://stockroom/orders-table.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 5,
+    "persona": "sales staff",
+    "prompt": "Which orders included basmati rice?",
+    "expect": {
+      "tool": "list_orders",
+      "arguments": {
+        "product": {
+          "contains": "basmati"
+        }
+      },
+      "widget": "ui://stockroom/orders-table.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 6,
+    "persona": "sales manager",
+    "prompt": "Which customers haven't ordered in the last three months?",
+    "expect": {
+      "tool": "answer_business_question",
+      "arguments": {
+        "question": "inactive_customers"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 7,
+    "persona": "sales manager",
+    "prompt": "Are there any products we have never sold?",
+    "expect": {
+      "tool": "answer_business_question",
+      "arguments": {
+        "question": "unsold_products"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 8,
+    "persona": "sales manager",
+    "prompt": "How much revenue comes from each city?",
+    "expect": {
+      "tool": "answer_business_question",
+      "arguments": {
+        "question": "revenue_by_city"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 9,
+    "persona": "sales manager",
+    "prompt": "What's new today? Did any orders come in?",
+    "expect": {
+      "tool": "list_recent_events",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": [
+        "list_orders"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": "Overlap candidate: list_orders can also answer 'what is new'."
+  },
+  {
+    "id": 10,
+    "persona": "sales manager",
+    "prompt": "Have we reached this month's sales target yet?",
+    "expect": {
+      "tool": "list_recent_events",
+      "arguments": {
+        "event": "sales.threshold_reached"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 11,
+    "persona": "sales staff",
+    "prompt": "I want to enter a new order for Lahore Traders: 5 bags of Basmati Rice 5kg.",
+    "expect": {
+      "tool": "open_order_form",
+      "arguments": {
+        "customer": {
+          "contains": "Lahore"
+        }
+      },
+      "widget": "ui://stockroom/order-form.html",
+      "alsoAcceptable": [
+        "create_order",
+        "add_to_draft"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": "The description says ALWAYS open the form first. create_order here is a real failure to watch. open_order_form only shows a form, so it is safe to run through the connector."
+  },
+  {
+    "id": 12,
+    "persona": "sales staff",
+    "prompt": "Start an order for me: 10 bags of basmati rice. I will add more in a minute.",
+    "expect": {
+      "tool": "add_to_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": [
+        "open_order_form"
+      ]
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 13,
+    "persona": "sales staff",
+    "prompt": "What's in my draft order right now?",
+    "expect": {
+      "tool": "view_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 14,
+    "persona": "sales staff",
+    "prompt": "Throw away my draft, I want to start over.",
+    "expect": {
+      "tool": "clear_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 15,
+    "persona": "sales staff",
+    "prompt": "The draft looks right. Place the order.",
+    "expect": {
+      "tool": "submit_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 16,
+    "persona": "sales manager",
+    "prompt": "Build me the year-end sales report for the 2025 fiscal year.",
+    "expect": {
+      "tool": "generate_sales_report",
+      "arguments": {
+        "year": 2025
+      },
+      "widget": "ui://stockroom/task-status.html",
+      "alsoAcceptable": [
+        "start_sales_report"
+      ]
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": "Overlap candidate: start_sales_report does nearly the same job."
+  },
+  {
+    "id": 17,
+    "persona": "sales manager",
+    "prompt": "How is sales report 3f2b9c1e-6d4a-4b7e-9a10-5c8d2e1f7a64 doing?",
+    "expect": {
+      "tool": "get_report_status",
+      "arguments": {
+        "report_id": "3f2b9c1e-6d4a-4b7e-9a10-5c8d2e1f7a64"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 18,
+    "persona": "sales manager",
+    "prompt": "I have checked the figures. Approve report 3f2b9c1e-6d4a-4b7e-9a10-5c8d2e1f7a64.",
+    "expect": {
+      "tool": "approve_report",
+      "arguments": {
+        "report_id": "3f2b9c1e-6d4a-4b7e-9a10-5c8d2e1f7a64"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 19,
+    "persona": "sales manager",
+    "prompt": "Import these past orders: order_no,date,customer,product,quantity\nSO-9001,2026-11-02,Lahore Traders,Basmati Rice 5kg,12",
+    "expect": {
+      "tool": "bulk_import_orders",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 20,
+    "persona": "sales manager",
+    "prompt": "How is import 7c1e4a52-90b3-4d6f-8e21-b5a9d3c4f0e8 going?",
+    "expect": {
+      "tool": "get_import_status",
+      "arguments": {
+        "import_id": "7c1e4a52-90b3-4d6f-8e21-b5a9d3c4f0e8"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 21,
+    "persona": "sales staff",
+    "prompt": "What is our discount policy for big orders?",
+    "expect": {
+      "tool": "search_sales_policy",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 22,
+    "persona": "sales staff",
+    "prompt": "Can a customer return rice after opening the bag? What do our rules say?",
+    "expect": {
+      "tool": "search_sales_policy",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 23,
+    "persona": "sales staff",
+    "prompt": "What do we sell that a customer could use to wash dishes?",
+    "expect": {
+      "tool": "find_products",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 24,
+    "persona": "sales manager",
+    "prompt": "What currency do we report in, and which month does our financial year start?",
+    "expect": {
+      "tool": "get_company_settings",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 25,
+    "persona": "sales manager",
+    "prompt": "Change our reporting currency to USD.",
+    "expect": {
+      "tool": "update_company_settings",
+      "arguments": {
+        "currency": "USD"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 26,
+    "persona": "sales manager",
+    "prompt": "Who is on my team, and who are the admins?",
+    "expect": {
+      "tool": "list_company_members",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 27,
+    "persona": "sales manager",
+    "prompt": "Invite fatima@example.com to join us as an admin.",
+    "expect": {
+      "tool": "invite_member",
+      "arguments": {
+        "email": "fatima@example.com",
+        "role": "admin"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 28,
+    "persona": "sales manager",
+    "prompt": "Who did what in our system recently? Show me anything that was refused.",
+    "expect": {
+      "tool": "list_audit_log",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 29,
+    "persona": "sales staff",
+    "prompt": "Which companies am I a member of?",
+    "expect": {
+      "tool": "list_my_companies",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 30,
+    "persona": "sales staff",
+    "prompt": "What tables are in our sales database, and how are they connected?",
+    "expect": {
+      "tool": "describe_schema",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  }
+]

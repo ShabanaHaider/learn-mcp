@@ -1,0 +1,76 @@
+# Step 17: runs on every push and pull request that touches step 17 (in YOUR fork).
+#   1. type check (server, tests and widgets)
+#   2. the eval set is consistent with the server's tool list (no network, no API key)
+#   3. the architecture check, and its self-test (it must fail when a rule is broken)
+#   4. the whole test suite in the Workers runtime, including the cross-tenant suite
+# It needs no Cloudflare account, no Neon account and no secrets: a throwaway Postgres with pgvector runs beside
+# the job, the step's migrations build the same tables, roles and row-level security as on Neon, and the tests use
+# the offline test embedder. The evals that call a real model (npm run evals) are NOT run here: they cost money
+# and need your key, so you run them by hand before a release.
+name: Step 17 tests
+
+on:
+  push:
+    paths: ["step-17-testing-and-observability/**", ".github/workflows/step-17-ci.yml"]
+  pull_request:
+    paths: ["step-17-testing-and-observability/**", ".github/workflows/step-17-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: neondb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: step-17-testing-and-observability
+    env:
+      # A throwaway database that exists only for this job. Not a secret. It logs in as neondb_owner, made below
+      # to look like Neon's owner role (not a superuser, but allowed to bypass row-level security).
+      DATABASE_URL: postgresql://neondb_owner:ci-only-password@localhost:5432/neondb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+      - run: npm ci
+      - name: Make the throwaway Postgres behave like Neon (an owner that is not a superuser, and the vector extension)
+        env:
+          PGPASSWORD: ci-only-password
+        run: |
+          psql -h localhost -U postgres -d postgres -c "CREATE ROLE neondb_owner LOGIN PASSWORD 'ci-only-password' CREATEDB CREATEROLE BYPASSRLS"
+          psql -h localhost -U postgres -d postgres -c "ALTER DATABASE neondb OWNER TO neondb_owner"
+          # The extension is installed here, by the superuser, in the template (so the dedicated database made later has it)
+          # and in neondb. On Neon the owner may create it; the migration then finds it already there.
+          psql -h localhost -U postgres -d template1 -c "CREATE EXTENSION IF NOT EXISTS vector"
+          psql -h localhost -U postgres -d neondb -c "CREATE EXTENSION IF NOT EXISTS vector"
+      - name: Build the tables, the roles and the dedicated database (the same migrations as on Neon)
+        run: node scripts/migrate.mjs
+      - name: Give the connector role a password (the tests log in as stockroom_app, like the live server)
+        run: node scripts/app-role.mjs dev
+      - name: Type check
+        run: npm run typecheck
+      - name: Eval set agrees with the tool list
+        run: npm run evals:check
+      - name: Architecture check, and proof that it can fail
+        run: |
+          npm run architecture:check
+          npm run architecture:selftest
+      - name: Tests, including the cross-tenant suite (the secret scan and architecture check run first)
+        run: npm test

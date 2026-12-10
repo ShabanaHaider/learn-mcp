@@ -17,7 +17,7 @@ This is the document Stockroom's customers' security teams ask for. It says **wh
 
 1. **Each company's business data** in Neon: customers, products, orders, policies, playbook, reports.
 2. **Each company's membership and roles** (who may do what), kept in the sign-in database (D1).
-3. **The server's secrets**: `BETTER_AUTH_SECRET`, `CONFIRM_SECRET`, the Neon owner and connector passwords, the Workers AI token, webhook secrets that subscribers give us.
+3. **The server's secrets**: `BETTER_AUTH_SECRET`, `CONFIRM_SECRET`, `EVENTS_SECRET`, the Neon owner and connector passwords, the Workers AI token, webhook secrets that subscribers give us.
 4. **The company's money and good name**: a wrong order, a removed colleague, a cancelled report, an altered setting, a run-up Cloudflare or Neon bill.
 
 ## 2. Who might attack, and from where (attackers and entry points)
@@ -77,8 +77,9 @@ Rank = how bad it would be × how likely it is. **A** means "customer-losing", *
 
 | Secret | Lives in | What it protects | How to rotate | What happens when you rotate |
 | --- | --- | --- | --- | --- |
-| `BETTER_AUTH_SECRET` | Wrangler secret; `.dev.vars` locally | sign-in cookies, token-signing keys, poll cursors | `npx wrangler secret put BETTER_AUTH_SECRET` with a new random value, then `npm run deploy` | everyone is signed out and apps reconnect; old poll cursors stop working (apps start afresh) |
+| `BETTER_AUTH_SECRET` | Wrangler secret; `.dev.vars` locally | sign-in cookies, token-signing keys | `npx wrangler secret put BETTER_AUTH_SECRET` with a new random value, then `npm run deploy` | everyone is signed out and apps reconnect |
 | `CONFIRM_SECRET` | Wrangler secret; `.dev.vars` locally | the seal on confirmations | `npx wrangler secret put CONFIRM_SECRET` | confirmations open at that moment (5 minutes at most) stop working; the person is simply asked again |
+| `EVENTS_SECRET` | Wrangler secret (one per environment, `--env staging` for staging); `.dev.vars` locally | the seal on event poll cursors (Step 18; before that they used `BETTER_AUTH_SECRET`) | `npx wrangler secret put EVENTS_SECRET` | old poll cursors stop working; apps start afresh with `cursor: null` |
 | Neon **owner** string | your Notepad; `.dev.vars` (dev branch) and `$env:DATABASE_URL` (live branch) | migrations and seeding only. The Worker never has it | Neon console, the branch, **Roles**, reset the password of `neondb_owner`; update your Notepad and `.dev.vars` | nothing live changes |
 | `stockroom_app` password (the connector) | `.secrets/` (git-ignored) and **inside Hyperdrive** | the Worker's database access | `npm run db:app-role production`, then `npm run hyperdrive:update` | the old password stops at once; run both commands one after the other |
 | Workers AI token | `.dev.vars` | the embedding scripts only | Cloudflare dashboard, **My Profile**, **API Tokens**, roll the token; update `.dev.vars` | scripts only |

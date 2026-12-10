@@ -27,7 +27,7 @@ check that blocks any change that crosses one (book lesson 15.10, *Architecture 
 
 | **R4** | Only `src/user-state.ts` builds Durable Object IDs (`idFromName`), from `tenantObjectName()`. | A Durable Object named without the company could be shared by two companies. | R4 |
 
-| **R5** | Only `src/auth.ts` and `src/confirm.ts` read secrets from `env` (one known exception below). Nothing reads `DATABASE_URL`: the Worker reaches Neon through Hyperdrive. | Secrets used in many places leak from many places. | R5 |
+| **R5** | Each secret has one home: `src/auth.ts` reads `BETTER_AUTH_SECRET`, `src/confirm.ts` reads `CONFIRM_SECRET`, `src/events.ts` reads `EVENTS_SECRET`. Nothing reads `DATABASE_URL`: the Worker reaches Neon through Hyperdrive. | Secrets used in many places leak from many places. | R5 |
 
 | **R6** | No tool's **input** schema has a company or user ID field (`orgId`, `userId`, ...). | The company and person come only from the verified token. A field would let a model, or text it read, choose them. | R6, and `tests/contract.test.ts` on the real tool list |
 
@@ -37,11 +37,9 @@ check that blocks any change that crosses one (book lesson 15.10, *Architecture 
 
 ## Known exceptions (written down so they cannot spread)
 
-- **`src/events.ts` reads `BETTER_AUTH_SECRET`** (R5) to derive the key that signs event cursors. It works, but
-  it means one secret does two jobs: if the sign-in secret is ever rotated, every cursor in the wild stops
-  working, and a leak of either one would expose both. The better design is a secret of its own for cursors
-  (like `CONFIRM_SECRET` for confirmations). Until you decide to fix it, the check names this one file and no
-  other. **Do not fix it in the same commit that edits the rule.**
+None at the moment. Step 17 had one: `src/events.ts` read `BETTER_AUTH_SECRET` to sign event cursors, so one
+secret did two jobs. Step 18 fixed it in two separate changes (as this file asks): first the code moved to its own
+`EVENTS_SECRET`, then this rule was tightened and the exception deleted.
 
 ## What the check can and cannot catch
 

@@ -89,14 +89,15 @@ must_contain R4 src/user-state.ts "idFromName"
 must_contain R4 src/tenant.ts "export function tenantObjectName"
 
 # ---- R5: secrets are read from env only where they are used -----------------------------------------------------
-# KNOWN EXCEPTION, recorded on purpose: src/events.ts derives the cursor key from BETTER_AUTH_SECRET (see
-# ARCHITECTURE.md, "Known exceptions"). It should get a secret of its own; until then the exception is named here
-# so it cannot spread. Remove the exception when that is fixed.
-forbid R5 "env\\.(BETTER_AUTH_SECRET|CONFIRM_SECRET|DATABASE_URL)" '^src/(auth|confirm|events)\.ts$' "reads a secret from env. Only src/auth.ts (sign-in) and src/confirm.ts (confirmations) may."
+# Step 18: the old exception for src/events.ts (it read BETTER_AUTH_SECRET) is gone. Event cursors now use
+# EVENTS_SECRET, read only in src/events.ts, so each of the three secrets has exactly one home.
+forbid R5 "env\\.(BETTER_AUTH_SECRET|CONFIRM_SECRET|DATABASE_URL)" '^src/(auth|confirm)\.ts$' "reads a secret from env. Only src/auth.ts (sign-in) and src/confirm.ts (confirmations) may."
 forbid R5 "env\\.DATABASE_URL" '^$' "reads DATABASE_URL. The Worker has no connection string: it reaches Neon only through Hyperdrive."
 forbid R5 "env\\.CONFIRM_SECRET" '^src/confirm\.ts$' "reads CONFIRM_SECRET. Only src/confirm.ts may."
 must_contain R5 src/auth.ts "env\\.BETTER_AUTH_SECRET"
 must_contain R5 src/confirm.ts "env\\.CONFIRM_SECRET"
+forbid R5 "env\\.EVENTS_SECRET" '^src/events\.ts$' "reads EVENTS_SECRET. Only src/events.ts (event cursors) may."
+must_contain R5 src/events.ts "env\\.EVENTS_SECRET"
 
 # ---- R6: no tool's INPUT schema takes a company or user ID ---------------------------------------------------------
 # The company and the person come only from the verified token. A field with one of these names in an input schema

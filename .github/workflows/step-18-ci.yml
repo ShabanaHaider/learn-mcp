@@ -1,0 +1,162 @@
+# Step 18: runs on every push and pull request that touches step 18 (in YOUR fork), and releases from main.
+#   job "test"               type check, eval-set consistency, architecture check, the whole test suite (including the
+#                            cross-tenant suite) on a throwaway Postgres. Needs no Cloudflare account and no secrets.
+#   job "deploy-staging"     only on a push to main, only if "test" passed: deploys the staging Worker.
+#   job "evals-staging"      only after staging deployed: runs the choice evals (npm run evals -- choice) against the
+#                            real Claude model. Any failed prompt stops the release (the script exits with 2).
+#   job "deploy-production"  only after the evals passed AND a person approved it: GitHub pauses the job until a
+#                            reviewer you named on the "production" environment clicks Approve (see RELEASE.md).
+# Secrets (GitHub: Settings, Secrets and variables, Actions): CLOUDFLARE_API_TOKEN (Edit Cloudflare Workers template),
+# CLOUDFLARE_ACCOUNT_ID, ANTHROPIC_API_KEY (an eval-only key). Never put them in a file.
+# Not done here, on purpose: Neon migrations (they need the owner connection string, which stays on your machine; run
+# npm run db:migrate by hand before a release that adds one) and the evals' part 2 (it needs a short-lived sign-in token).
+name: Step 18 tests and releases
+
+on:
+  push:
+    paths: ["step-18-deploy-and-test/**", ".github/workflows/step-18-ci.yml"]
+  pull_request:
+    paths: ["step-18-deploy-and-test/**", ".github/workflows/step-18-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: neondb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    env:
+      # A throwaway database that exists only for this job. Not a secret. It logs in as neondb_owner, made below
+      # to look like Neon's owner role (not a superuser, but allowed to bypass row-level security).
+      DATABASE_URL: postgresql://neondb_owner:ci-only-password@localhost:5432/neondb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+      - run: npm ci
+      - name: Make the throwaway Postgres behave like Neon (an owner that is not a superuser, and the vector extension)
+        env:
+          PGPASSWORD: ci-only-password
+        run: |
+          psql -h localhost -U postgres -d postgres -c "CREATE ROLE neondb_owner LOGIN PASSWORD 'ci-only-password' CREATEDB CREATEROLE BYPASSRLS"
+          psql -h localhost -U postgres -d postgres -c "ALTER DATABASE neondb OWNER TO neondb_owner"
+          # The extension is installed here, by the superuser, in the template (so the dedicated database made later has it)
+          # and in neondb. On Neon the owner may create it; the migration then finds it already there.
+          psql -h localhost -U postgres -d template1 -c "CREATE EXTENSION IF NOT EXISTS vector"
+          psql -h localhost -U postgres -d neondb -c "CREATE EXTENSION IF NOT EXISTS vector"
+      - name: Build the tables, the roles and the dedicated database (the same migrations as on Neon)
+        run: node scripts/migrate.mjs
+      - name: Give the connector role a password (the tests log in as stockroom_app, like the live server)
+        run: node scripts/app-role.mjs dev
+      - name: Type check
+        run: npm run typecheck
+      - name: Eval set agrees with the tool list
+        run: npm run evals:check
+      - name: Architecture check, and proof that it can fail
+        run: |
+          npm run architecture:check
+          npm run architecture:selftest
+      - name: Tests, including the cross-tenant suite (the secret scan and architecture check run first)
+        run: npm test
+
+  deploy-staging:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+      - run: npm ci
+      - name: Sign-in database migrations on staging (a no-op when there is nothing new)
+        run: npx wrangler d1 migrations apply learn-mcp-step-18-staging-auth --remote --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the staging Worker
+        run: npm run deploy:staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  evals-staging:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+      - run: npm ci
+      - name: Choice evals (does Claude pick the right tool for each of the 30 prompts?). A failed prompt blocks the release.
+        run: npm run evals -- choice
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: step-18-deploy-and-test/evals/results/automated.md
+
+  deploy-production:
+    needs: evals-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The "production" environment has a required reviewer, so this job waits for a person to click Approve.
+    environment: production
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+      - run: npm ci
+      - name: Sign-in database migrations on production
+        run: npx wrangler d1 migrations apply learn-mcp-step-18-auth --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the production Worker
+        run: npm run deploy:production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

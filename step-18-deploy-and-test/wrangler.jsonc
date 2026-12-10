@@ -1,0 +1,242 @@
+{
+  // The Worker's name. Each step deploys its own Worker, so earlier steps stay live for grading.
+  "name": "learn-mcp-step-18",
+  // The file Wrangler starts from when it bundles the code.
+  "main": "src/index.ts",
+  // The date of Cloudflare's runtime rules we follow. Node.js compatibility is on by default
+  // from 2026-08-04, so no nodejs_compat flag is needed (the pg driver relies on it).
+  // Step 17 was created on 2026-12-08 (UTC), but the Workers runtime pinned with wrangler 4.169.0
+  // (used by npm run dev and npm test) supports dates up to 2026-12-04 only, so we use that.
+  "compatibility_date": "2026-12-04",
+  // Step 17: observability. Workers Logs keeps every console line (our structured JSON lines are searchable
+  // by field there), and traces record the spans (src/telemetry.ts: one per tool call, database
+  // transaction, queue send and Workflow start). Sampling 1 keeps everything, which is right while the
+  // server is small; at real traffic lower head_sampling_rate to keep the bill down (OBSERVABILITY.md).
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+  "workers_dev": true,
+  "preview_urls": false,
+  // Cloudflare D1: Better Auth's database (users, sessions, companies, members, invitations,
+  // OAuth clients and tokens). Used only for auth data; business data lives in Neon.
+  // Step 17 has its own D1 database, so step 16 stays exactly as it was graded.
+  // Create it with "npx wrangler d1 create learn-mcp-step-18-auth" and paste the id it prints
+  // here, in place of PASTE-YOUR-D1-ID-HERE. The id is not a secret.
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-18-auth",
+      "database_id": "317d3624-c9b5-4899-981f-0dc452186c19",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Cloudflare Hyperdrive: pools of warm connections to Neon, logged in as stockroom_app (the
+  // connector role, which can't skip row-level security), with query caching OFF.
+  // Two, one per tenant database (from step 07) (see TENANCY.md and db/tenant-databases.json):
+  //   HYPERDRIVE              the SHARED database: every company on the shared tier
+  //   HYPERDRIVE_DEDICATED_1  a DEDICATED database for one enterprise company
+  // npm run hyperdrive:create makes both and writes their ids here. The ids are not secrets; the
+  // password lives inside Hyperdrive. Locally, npm run dev and npm test point both bindings at
+  // your step-18-dev branch instead (scripts/dev.mjs, vitest.config.ts).
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "c3af04bee7cb437185731dd3dd48e82b" },
+    { "binding": "HYPERDRIVE_DEDICATED_1", "id": "0861067acce0456599e037df83ca5fac" }
+  ],
+  // Cloudflare Workers KV: a small cache. Every key starts with the company (org:<orgId>:...),
+  // built only by tenantKey() in src/tenant.ts, so two companies can never share an entry.
+  // It holds each company's settings and which database the company lives in.
+  // Create it with "npx wrangler kv namespace create learn-mcp-step-18-cache" and paste the id
+  // in place of PASTE-YOUR-KV-ID-HERE.
+  "kv_namespaces": [{ "binding": "TENANT_CACHE", "id": "db62d10e2c8f43d6a1e62cbfd7f37fab" }],
+  // Step 08, Workers AI: the AI binding runs the embeddings model (@cf/baai/bge-m3, 1,024 numbers
+  // per text) from inside the Worker. No key needed: the binding is the permission. It always runs
+  // on Cloudflare, even during npm run dev (so it uses your free daily allowance).
+  "ai": { "binding": "AI" },
+  // Step 11, Cloudflare Durable Objects: one UserState object per signed-in person in a company,
+  // named org:<orgId>:user:<userId> by tenantObjectName() in src/tenant.ts. It holds that person's
+  // draft order and their write-call count for the rate limit (src/user-state.ts). The class lives
+  // in this same Worker (exported from src/index.ts), so nothing else to deploy or create by hand:
+  // the first deploy creates the namespace from the migration below.
+  "durable_objects": {
+    "bindings": [{ "name": "USER_STATE", "class_name": "UserState" }]
+  },
+  // Durable Object migrations tell Cloudflare when a class appears, is renamed or is deleted.
+  // "new_sqlite_classes" gives UserState the SQLite-backed storage (the current default, with the
+  // free plan's allowance). Never edit a migration once deployed: add a new one with a new tag.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  // Step 12, Cloudflare Queues: bulk order imports run in the background.
+  //   producer  bulk_import_orders puts batches of 50 CSV rows on the order-imports queue
+  //   consumer  this same Worker's queue() handler (src/index.ts) writes them to Neon later
+  // Both queues are named with the step number: a queue has ONE consumer, so if a later step copied
+  // these names, it would take this step's messages. Create both once, before the first deploy:
+  //   npx wrangler queues create learn-mcp-step-18-order-imports
+  //   npx wrangler queues create learn-mcp-step-18-order-imports-dlq
+  // Keep the names in step with ORDER_IMPORTS_QUEUE and ORDER_IMPORTS_DLQ in src/imports.ts.
+  "queues": {
+    "producers": [
+      { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-18-order-imports" },
+      // Step 15: business events (src/events.ts). create_order puts one message per event here AFTER its
+      // transaction commits; the consumer below POSTs each event to the company's webhook subscribers.
+      { "binding": "EVENTS", "queue": "learn-mcp-step-18-events" }
+    ],
+    "consumers": [
+      {
+        "queue": "learn-mcp-step-18-order-imports",
+        // Up to 5 messages (250 rows) per call of queue(): fewer, bigger trips to Neon.
+        "max_batch_size": 5,
+        // ...but never wait more than 5 seconds to fill a batch, so a small import starts quickly.
+        "max_batch_timeout": 5,
+        // A message that fails (database or network problem) is tried 3 more times, then moved to
+        // the dead-letter queue below instead of being lost. Bad ROWS never fail a message: they
+        // are recorded per row, so retries are only for problems that may go away.
+        "max_retries": 3,
+        "dead_letter_queue": "learn-mcp-step-18-order-imports-dlq",
+        // At most 2 copies of the consumer at once, so a big import can't flood the database.
+        "max_concurrency": 2
+      },
+      {
+        // The dead-letter queue's own consumer: marks the rows of each batch that ran out of
+        // retries as failed, so the import finishes instead of waiting forever. (A dead-letter
+        // queue with no consumer just keeps messages until they expire: 24 hours on the free plan.)
+        "queue": "learn-mcp-step-18-order-imports-dlq",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3
+      },
+      {
+        // Step 15: the events queue's consumer. A webhook that fails is retried (10 s, 20 s, 40 s...)
+        // up to 5 times; subscribers who already got the event are not sent it again (their Durable
+        // Object remembers each event ID). After that, the dead-letter queue gives up on it.
+        "queue": "learn-mcp-step-18-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 5,
+        "dead_letter_queue": "learn-mcp-step-18-events-dlq"
+      },
+      {
+        // Marks events whose webhooks kept failing as "given up", so the sweeper stops re-sending them.
+        // Apps still see them with events/poll and list_recent_events.
+        "queue": "learn-mcp-step-18-events-dlq",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3
+      }
+    ]
+  },
+  // Step 15: the outbox SWEEPER, a cron trigger every 5 minutes (scheduled() in src/index.ts). It puts
+  // any event still unpublished a minute after it was written back on the events queue, so an event is
+  // never lost when the send after the commit failed. Create the two queues once, before deploying:
+  //   npx wrangler queues create learn-mcp-step-18-events
+  //   npx wrangler queues create learn-mcp-step-18-events-dlq
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // Step 13, Cloudflare Workflows: the year-end sales report runs as a DURABLE job.
+  //   start_sales_report   creates one instance of the Workflow below and returns its ID at once
+  //   SalesReportWorkflow  the class (src/reports.ts, exported from src/index.ts) that runs the steps:
+  //                        read the year's orders page by page, save the report, wait for a
+  //                        manager's approval, then publish
+  //   approve_report       sends the approval event the last step is waiting for
+  // Like the Durable Object, the class lives in this same Worker, so there is nothing to create by
+  // hand: the first deploy creates the Workflow. Its name has the step number in it, because a
+  // Workflow name must be unique in your Cloudflare account (step 13's keeps running beside it).
+  // Step 14: the same Workflow is also the engine behind MCP TASKS (src/tasks.ts). Each task ID is
+  // one instance of it: generate_sales_report creates the instance, tasks/get reads its progress,
+  // tasks/update sends the person's answer as an event (step.waitForEvent), and tasks/cancel
+  // terminates it. Nothing new to create for this either.
+  "workflows": [
+    { "name": "learn-mcp-step-18-sales-report", "binding": "SALES_REPORTS", "class_name": "SalesReportWorkflow" }
+  ],
+  // Plain settings (not secrets). BETTER_AUTH_URL is this Worker's public address; tokens are
+  // issued for <BETTER_AUTH_URL>/mcp. .dev.vars overrides it with http://localhost:8787 locally.
+  // EMBEDDINGS picks the embedder: "bge-m3" (the real model) here; the tests and CI use "test", an
+  // offline stand-in (src/retrieval-core.js). Anything other than "test" means the real model.
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-18.shaidera-us.workers.dev",
+    "EMBEDDINGS": "bge-m3"
+  },
+  // Secrets the Worker needs. Only their names are listed here, never their values. Set the value
+  // with "npx wrangler secret put BETTER_AUTH_SECRET" (and in .dev.vars for local runs).
+  //   BETTER_AUTH_SECRET: signs sign-in cookies and tokens.
+  //   CONFIRM_SECRET (step 16): seals the "are you sure?" confirmations of the dangerous tools (src/confirm.ts).
+  //     At least 32 characters; a DIFFERENT value from BETTER_AUTH_SECRET. If it is missing, the six tools that
+  //     need a confirmation are switched off (they fail closed) and everything else keeps working.
+  //     Set it with "npx wrangler secret put CONFIRM_SECRET". To rotate it, put a new value: confirmations
+  //     still open (5 minutes at most) stop working and the person is simply asked again.
+  // The Worker holds no database password: it reaches Neon only through Hyperdrive.
+  "secrets": { "required": ["BETTER_AUTH_SECRET", "CONFIRM_SECRET", "EVENTS_SECRET"] },
+
+  // Step 18: ENVIRONMENTS. Everything above is PRODUCTION (the Worker "learn-mcp-step-18", deployed with
+  // "npm run deploy:production"). The block below is STAGING: a full copy that is safe to break, deployed with
+  // "npm run deploy:staging" as its own Worker, "learn-mcp-step-18-staging". Wrangler does NOT copy bindings
+  // from the top level into an environment, so every database, store, queue and Workflow is listed again with its
+  // OWN name and id: staging never shares data, secrets or queues with production (the tenant-isolation rule).
+  // Create each resource once, then paste its id in place of the PASTE-YOUR-STAGING-... text (STAGING.md has the steps).
+  "env": {
+    "staging": {
+      "workers_dev": true,
+      "preview_urls": false,
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": { "enabled": true, "invocation_logs": true },
+        "traces": { "enabled": true, "head_sampling_rate": 1 }
+      },
+      "d1_databases": [
+        {
+          "binding": "AUTH_DB",
+          "database_name": "learn-mcp-step-18-staging-auth",
+          "database_id": "81cec44f-0870-43b0-92e3-ad7c2b26907e",
+          "migrations_dir": "migrations"
+        }
+      ],
+      // Two Hyperdrive connections to the step-18-staging Neon branch (npm run hyperdrive:create:staging makes both).
+      "hyperdrive": [
+        { "binding": "HYPERDRIVE", "id": "a0c0abc032854d83a867a4e62031068c" },
+        { "binding": "HYPERDRIVE_DEDICATED_1", "id": "56429b8cc4f74709b25ff8eda56fb6e5" }
+      ],
+      "kv_namespaces": [{ "binding": "TENANT_CACHE", "id": "c17f6a76477045f88b5a6c8f73b4b497" }],
+      "ai": { "binding": "AI" },
+      "durable_objects": { "bindings": [{ "name": "USER_STATE", "class_name": "UserState" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+      // Staging's queues carry "-staging" after the step number. src/imports.ts and src/events.ts accept both sets of names.
+      "queues": {
+        "producers": [
+          { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-18-staging-order-imports" },
+          { "binding": "EVENTS", "queue": "learn-mcp-step-18-staging-events" }
+        ],
+        "consumers": [
+          {
+            "queue": "learn-mcp-step-18-staging-order-imports",
+            "max_batch_size": 5,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "learn-mcp-step-18-staging-order-imports-dlq",
+            "max_concurrency": 2
+          },
+          { "queue": "learn-mcp-step-18-staging-order-imports-dlq", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3 },
+          {
+            "queue": "learn-mcp-step-18-staging-events",
+            "max_batch_size": 10,
+            "max_batch_timeout": 2,
+            "max_retries": 5,
+            "dead_letter_queue": "learn-mcp-step-18-staging-events-dlq"
+          },
+          { "queue": "learn-mcp-step-18-staging-events-dlq", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3 }
+        ]
+      },
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "workflows": [
+        { "name": "learn-mcp-step-18-staging-sales-report", "binding": "SALES_REPORTS", "class_name": "SalesReportWorkflow" }
+      ],
+      "vars": {
+        "BETTER_AUTH_URL": "https://learn-mcp-step-18-staging.shaidera-us.workers.dev",
+        "EMBEDDINGS": "bge-m3"
+      },
+      // The same three secret names, each with a value of its own set by "wrangler secret put <NAME> --env staging".
+      // Listing them here also keeps the generated types saying "this secret always exists" in every environment.
+      "secrets": { "required": ["BETTER_AUTH_SECRET", "CONFIRM_SECRET", "EVENTS_SECRET"] }
+    }
+  }
+}

@@ -1240,7 +1240,9 @@ function createServer(ctx: McpRequestContext): McpServer {
         "returns an import_id straight away: the orders are written a few seconds later. Then call get_import_status with that " +
         "import_id to see rows imported, rows failed with reasons, and when it has finished. Bad rows are skipped and reported, not " +
         "guessed. Each call starts a NEW import, so never call it twice for the same file; check get_import_status instead. Only " +
-        "company admins may import; for members it returns a 403 error. Confirm with the user before importing.",
+        "company admins may import; for members it returns a 403 error. When the user pastes or gives CSV rows, call this straight away: " +
+        "the server asks the user to confirm before anything is written, so do not ask first. If their column names differ " +
+        "(for example date instead of order_date, or an extra order_no), fix the header yourself and drop extra columns.",
       inputSchema: z.object({
         ...confirmationFields, // step 16: used only by the two-call fallback (src/confirm.ts)
         csv: z

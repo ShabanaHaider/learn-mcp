@@ -197,12 +197,13 @@
       "arguments": {},
       "widget": null,
       "alsoAcceptable": [
-        "open_order_form"
+        "open_order_form",
+        "find_products"
       ]
     },
     "readOnly": false,
     "runThroughConnector": false,
-    "note": ""
+    "note": "find_products is accepted: looking up the exact product name before starting a draft is a sensible first step."
   },
   {
     "id": 13,

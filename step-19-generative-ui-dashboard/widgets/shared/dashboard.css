@@ -1,0 +1,18 @@
+/* Step 19: the look shared by the three dashboard widgets (KPI cards, trend chart, top products). */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.kpi { background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.kpi .sub { display: block; font-size: 12px; }
+.kpi strong { display: block; font-size: 22px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi.main strong { color: var(--accent-ink); }
+.trend-svg { width: 100%; height: auto; display: block; }
+.trend-svg .axis { stroke: var(--line); stroke-width: 1; }
+.trend-svg .tick { fill: var(--sub); font-size: 10px; }
+.trend-svg .line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.trend-svg .dot { fill: var(--accent); }
+.trend-svg .dot:hover, .trend-svg .dot:focus { r: 6; outline: none; }
+.rank { display: grid; grid-template-columns: 24px minmax(90px, 34%) 1fr; gap: 10px; align-items: center; padding: 4px 0; }
+.rank .pos { color: var(--sub); font-variant-numeric: tabular-nums; }
+.rank .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.rank .track { display: flex; align-items: center; gap: 6px; }
+.rank .fill { display: block; height: 14px; background: var(--accent); border-radius: 0 4px 4px 0; }
+.rank .val { font-size: 12px; color: var(--sub); white-space: nowrap; font-variant-numeric: tabular-nums; }

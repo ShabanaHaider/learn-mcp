@@ -1,0 +1,15 @@
+-- 0008: an HNSW index on the passages' embeddings (book lesson 19.14).
+--
+-- What it does: without an index, a search compares the question with EVERY passage of the
+-- company (exact, and fine for a few dozen rules). HNSW builds a "map of neighbours" so a search
+-- can jump close to the answer without reading every row: much faster on large tables, at the
+-- cost of being approximate (it can, rarely, miss a true neighbour).
+--
+-- When it matters: at Stockroom's size (about a dozen rules per company) Postgres ignores it and
+-- reads the table directly, which `EXPLAIN` shows (see NOTES.md). It starts to pay off at tens of
+-- thousands of passages. It is added now so the search query is already written the way an index
+-- can use: ORDER BY embedding <=> question LIMIT n.
+--
+-- vector_cosine_ops: the index is built for cosine distance (<=>), the operator our search uses.
+-- An index built for another distance would simply not be used.
+CREATE INDEX policy_passages_embedding_hnsw ON policy_passages USING hnsw (embedding vector_cosine_ops);

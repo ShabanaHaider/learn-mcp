@@ -1,0 +1,5 @@
+/* Step 20: the usage bar of the plan widget. Colours come from the host's theme variables (shared/styles.css). */
+.meter { height: 12px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); margin: 12px 0 6px; overflow: hidden; }
+.meter-fill { display: block; height: 100%; background: var(--accent); }
+.meter-fill.high { background: #b7791f; }
+.meter-fill.full { background: #c53030; }

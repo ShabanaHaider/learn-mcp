@@ -1,0 +1,56 @@
+# Template for local secrets and settings. Copy this file to .dev.vars and fill in real values.
+# .dev.vars is listed in .gitignore, so your real secrets never reach GitHub.
+
+# Better Auth's signing secret: a long random string (at least 32 characters).
+# Make one in PowerShell with:  [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+# Use a different value for the deployed Worker (npx wrangler secret put BETTER_AUTH_SECRET).
+BETTER_AUTH_SECRET=replace-with-a-long-random-string
+
+# Step 16: seals the confirmations of the dangerous tools (remove_member and five more). Another long random
+# string, at least 32 characters, DIFFERENT from BETTER_AUTH_SECRET. Same PowerShell line as above makes one.
+# For the deployed Worker: npx wrangler secret put CONFIRM_SECRET
+CONFIRM_SECRET=replace-with-another-long-random-string
+
+# Step 18: signs the cursors of the events feature. A THIRD long random string (at least 32 characters), different
+# from the two above. For the deployed Worker: npx wrangler secret put EVENTS_SECRET
+EVENTS_SECRET=replace-with-a-third-long-random-string
+
+# Step 20: Stripe, TEST MODE ONLY. Stripe dashboard (make sure the "Test mode" switch is on), Developers, API keys: the
+# "Secret key", which starts with sk_test_. The code refuses a live key. Also used by npm run stripe:setup.
+# For the deployed Worker: npx wrangler secret put STRIPE_SECRET_KEY
+STRIPE_SECRET_KEY=sk_test_replace-with-your-stripe-test-secret-key
+
+# Step 20: the signing secret of your webhook endpoint (starts with whsec_). Locally, "stripe listen" prints one; for the
+# deployed Worker, Stripe dashboard, Developers, Webhooks, your endpoint, "Signing secret".
+# For the deployed Worker: npx wrangler secret put STRIPE_WEBHOOK_SECRET
+STRIPE_WEBHOOK_SECRET=whsec_replace-with-your-webhook-signing-secret
+
+# Where the local server runs. Overrides the deployed address in wrangler.jsonc.
+BETTER_AUTH_URL=http://localhost:8787
+
+# Neon: the OWNER connection string of your "step-20-dev" branch (Neon console, your project,
+# Connect, pick the step-20-dev branch, the neondb database and the neondb_owner role). It
+# contains the database password, so it lives only here. It is used by the npm run db:* and
+# tenant:* scripts and by the tests to set up test companies. The scripts reach the dedicated
+# tenant database (stockroom_dedicated_1) on the same branch by swapping the database name.
+# The Worker itself never uses it: it connects as stockroom_app, through Hyperdrive.
+DATABASE_URL=postgresql://neondb_owner:password@ep-example-123456-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
+
+# Step 08: Workers AI, for the SCRIPTS only (npm run embed and npm run eval:retrieval), which call
+# the bge-m3 model through Cloudflare's REST API. The Worker itself doesn't need these: it uses its
+# AI binding. Your account ID is on the Cloudflare dashboard (Workers & Pages, right-hand side).
+# The token: My Profile, API Tokens, Create Token, "Workers AI" template (Workers AI Read and Edit).
+# It is a secret: it lives only here, never in a committed file.
+WORKERS_AI_ACCOUNT_ID=replace-with-your-cloudflare-account-id
+WORKERS_AI_TOKEN=replace-with-a-workers-ai-api-token
+
+# Step 17: the EVALS (npm run evals), which send the 30 prompts to a real Claude model. Each run costs a small
+# amount of API credit. Leave these out if you have no credits: do the manual pass instead (evals/manual-pass.md).
+# ANTHROPIC_API_KEY: console.anthropic.com, API keys. It is a secret: it lives only here.
+ANTHROPIC_API_KEY=replace-with-your-anthropic-api-key
+# Optional: which model judges the choices. The default is claude-sonnet-5-5.
+# EVAL_MODEL=claude-sonnet-5-5
+# Optional, for part 2 of the evals (the tools really run, on your STAGING company): your deployed server and an
+# access token for it. The token expires (about an hour), so get a fresh one before each run (see SETUP.md).
+# STAGING_MCP_URL=https://learn-mcp-step-20.your-subdomain.workers.dev/mcp
+# STAGING_MCP_TOKEN=replace-with-a-fresh-access-token

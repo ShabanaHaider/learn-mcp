@@ -1,0 +1,60 @@
+{
+  // Stockroom Inventory, the step 21 capstone. Its own Worker, so every earlier step stays live for grading.
+  "name": "learn-mcp-step-21",
+  "main": "src/index.ts",
+  // The day this step was created (UTC). The Workers runtime pinned with wrangler 4.169.0 (used by npm run dev and
+  // npm test) supports dates up to 2026-12-04 only, so we use that, as in step 20. No nodejs_compat flag is needed:
+  // Node.js compatibility is on by default from 2026-08-04 (the pg driver relies on it).
+  "compatibility_date": "2026-12-04",
+  // Observability: Workers Logs keeps every console line (our structured JSON lines are searchable by field) and
+  // traces record the spans (src/telemetry.ts: one per tool call and one per database transaction). Sampling 1
+  // keeps everything, which is right while the product is small (OBSERVABILITY.md).
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+  "workers_dev": true,
+  "preview_urls": false,
+  // D1: Better Auth's database (users, sessions, companies, members, invitations, OAuth clients). Auth data only.
+  // Create it with "npx wrangler d1 create learn-mcp-step-21-auth" and paste the id in place of the placeholder.
+  "d1_databases": [
+    { "binding": "AUTH_DB", "database_name": "learn-mcp-step-21-auth", "database_id": "6502e8ee-44e6-48ac-8aca-7542399844c0", "migrations_dir": "migrations" }
+  ],
+  // Hyperdrive: warm connections to Neon, logged in as stockroom_app (no BYPASSRLS), query caching OFF.
+  // npm run hyperdrive:create makes it and writes its id here. Locally, npm run dev and npm test point it at
+  // your dev branch instead (scripts/dev.mjs, vitest.config.ts).
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "47870b31e0ef49e68a6928db91fedc6e" }],
+  // Workers KV: each company's settings, cached under org:<orgId>:settings (built only by tenantKey()).
+  // Create it with "npx wrangler kv namespace create learn-mcp-step-21-cache" and paste the id.
+  "kv_namespaces": [{ "binding": "TENANT_CACHE", "id": "452e3564c46846eb8eccca465444fb6f" }],
+  // Durable Objects (extra 2): one UserState per person in a company, named org:<orgId>:user:<userId>, holding their
+  // purchase-order draft and their rate-limit counts. The first deploy creates it from the migration below.
+  "durable_objects": { "bindings": [{ "name": "USER_STATE", "class_name": "UserState" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  // Plain settings (not secrets). BETTER_AUTH_URL is this Worker's public address; tokens are issued for
+  // <BETTER_AUTH_URL>/mcp. .dev.vars overrides it with http://localhost:8787 locally.
+  "vars": { "BETTER_AUTH_URL": "https://learn-mcp-step-21.shaidera.workers.dev" },
+  // Secrets: only their names here. Set each with "npx wrangler secret put <NAME>" (and --env staging for staging).
+  //   BETTER_AUTH_SECRET  signs sign-in cookies and tokens
+  //   CONFIRM_SECRET      seals the "are you sure?" confirmations (src/confirm.ts); a DIFFERENT value, 32+ characters
+  "secrets": { "required": ["BETTER_AUTH_SECRET", "CONFIRM_SECRET"] },
+
+  // STAGING: the same code as its own Worker, "learn-mcp-step-21-staging", with its OWN sign-in database, cache,
+  // Hyperdrive (to the step-21-staging Neon branch) and secrets. Wrangler does not copy bindings into an
+  // environment, so each is listed again. Staging never shares data with production. Deploy: npm run deploy:staging.
+  "env": {
+    "staging": {
+      "name": "learn-mcp-step-21-staging",
+      "d1_databases": [
+        { "binding": "AUTH_DB", "database_name": "learn-mcp-step-21-staging-auth", "database_id": "PASTE-YOUR-STAGING-D1-ID-HERE", "migrations_dir": "migrations" }
+      ],
+      "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "PASTE-YOUR-STAGING-HYPERDRIVE-ID-HERE" }],
+      "kv_namespaces": [{ "binding": "TENANT_CACHE", "id": "PASTE-YOUR-STAGING-KV-ID-HERE" }],
+      "durable_objects": { "bindings": [{ "name": "USER_STATE", "class_name": "UserState" }] },
+      "vars": { "BETTER_AUTH_URL": "https://learn-mcp-step-21-staging.shaidera.workers.dev" },
+      "secrets": { "required": ["BETTER_AUTH_SECRET", "CONFIRM_SECRET"] }
+    }
+  }
+}

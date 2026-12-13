@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Stockroom Inventory: the rules and formulas</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f5f6f8;color:#1b2430}
+main{max-width:980px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:28px;margin:0 0 4px}.sub{color:#5b6674;margin-bottom:22px}
+.card{background:#fff;border:1px solid #dfe3e8;border-radius:12px;padding:18px 22px;margin:16px 0}
+h2{font-size:19px;margin:0 0 10px}
+.formula{background:#eef3ff;border-left:4px solid #2a5bd7;border-radius:6px;padding:10px 14px;font-family:Consolas,monospace;font-size:16px;margin:10px 0}
+table{border-collapse:collapse;width:100%;margin:8px 0;font-size:15px}
+th,td{border-bottom:1px solid #e6e9ed;padding:7px 10px;text-align:left}th{background:#f1f3f6}
+.ok{color:#0a7a3d;font-weight:600}.warn{color:#b45309;font-weight:600}.bad{color:#b42318;font-weight:600}
+.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.step{background:#eef3ff;border:1px solid #c7d6fb;border-radius:20px;padding:6px 14px;font-size:14px}
+.arrow{color:#8a94a3}
+.note{color:#5b6674;font-size:14px}
+</style></head><body><main>
+<h1>Stockroom Inventory: the rules and formulas</h1>
+<div class="sub">Shaidera Ltd (Universal Ware) &middot; supplier Brita UK &middot; staff login Prep4one &middot; amounts in GBP</div>
+
+<div class="card"><h2>1. Stock status (what shows Low or Out)</h2>
+<div class="formula">Out = on hand is 0 or less<br>Low = on hand &le; reorder point<br>OK = on hand &gt; reorder point</div>
+<p class="note">This uses stock on hand only. Stock already on order is not counted here.</p></div>
+
+<div class="card"><h2>2. Reorder suggestion (the 200 in the reorder form)</h2>
+<div class="formula">stock position = on hand + on order<br>if stock position &le; reorder point &rarr; suggest the standard order quantity<br>otherwise &rarr; suggest 0</div>
+<table><tr><th>Product group</th><th>Reorder point</th><th>Order quantity</th></tr>
+<tr><td>Pitchers (Danali, Tahoe)</td><td>60</td><td>200</td></tr>
+<tr><td>Prime bottles</td><td>80</td><td>300</td></tr>
+<tr><td>Elite filters</td><td>100</td><td>400</td></tr></table>
+<p><b>Example:</b> Danali 10-cup Blue has 40 on hand + 0 on order = 40. 40 &le; 60, so suggest <b>200</b>. Line cost = 200 &times; &pound;52 = &pound;10,400.</p>
+<p><b>No double ordering:</b> Prime 32oz Blue has 0 on hand but 300 on order, so its stock position is 300, which is above 80 &rarr; not suggested again.</p>
+<p class="note">The suggestion is always the full standard quantity (not a top-up), and the manager can type any quantity before confirming.</p></div>
+
+<div class="card"><h2>3. Approval limit (a hard server rule)</h2>
+<div class="formula">order total = &Sigma; quantity &times; unit cost<br>total &le; limit (&pound;2,000) &rarr; approved automatically<br>total &gt; limit &rarr; waits for the manager (Shaidera) to approve</div>
+<p><b>Example:</b> PO-1003 = &pound;9,350 &gt; &pound;2,000, so it waited for approval. A suggested &pound;39,800 order is also far above the limit.</p></div>
+
+<div class="card"><h2>4. The 60-day buying rule (guidance Claude applies, not a server check)</h2>
+<div class="formula">stock on hand + stock on order + new order &le; 60 days of expected sales</div>
+<p class="note">Claude asks for expected daily sales, because the server has no sales forecast yet. Days of cover is the first item in the version 2 plan.</p></div>
+
+<div class="card"><h2>5. Purchase-order life cycle (who may do each step)</h2>
+<div class="flow"><span class="step">Submitted</span><span class="arrow">&rarr;</span><span class="step">Approved (manager)</span><span class="arrow">&rarr;</span><span class="step">Placed with supplier (staff or manager)</span><span class="arrow">&rarr;</span><span class="step">Paid (manager only)</span><span class="arrow">&rarr;</span><span class="step">Received (staff or manager)</span></div>
+<ul>
+<li>Stock only goes up when the delivery is <b>received</b>, and receiving is only possible after <b>paid</b>.</li>
+<li>Cancel is possible only before payment: submitted, approved or placed.</li>
+<li>Expected by = day placed + supplier lead time (Brita UK: 10 days). Example: placed 12 Dec &rarr; expected 22 Dec.</li>
+<li>Receiving twice is refused: "already received, nothing was changed".</li>
+<li>On order = quantity on orders that are submitted, approved, placed or paid.</li>
+</ul></div>
+
+<div class="card"><h2>6. Who sees what</h2>
+<table><tr><th></th><th>Manager (Shaidera)</th><th>Staff (Prep4one)</th></tr>
+<tr><td>Quantities, suppliers, order status</td><td class="ok">yes</td><td class="ok">yes</td></tr>
+<tr><td>Unit costs, totals, stock value</td><td class="ok">yes</td><td class="bad">hidden (null)</td></tr>
+<tr><td>Approve an order, record a payment</td><td class="ok">yes</td><td class="bad">refused</td></tr>
+<tr><td>Place an order with the supplier, receive a delivery</td><td class="ok">yes</td><td class="ok">yes</td></tr>
+<tr><td>Invite people, change settings</td><td class="ok">yes</td><td class="bad">refused</td></tr></table></div>
+
+<div class="card"><h2>7. Company isolation</h2>
+<ul>
+<li>The company comes only from the sign-in. No tool takes a company or user ID as input.</li>
+<li>To switch company, reconnect and choose again.</li>
+<li>Every business row has an <code>org_id</code>, and Postgres row-level security enforces it (the app role cannot bypass it).</li>
+<li><b>Live proof:</b> the same Prep4one login saw PO-1002 in Shaidera Ltd, and 0 products and no PO-1002 in Prep4one's own company.</li>
+</ul></div>
+
+<div class="card"><h2>8. Limits and dates</h2>
+<ul><li>20 changes and 300 reads per person per minute.</li>
+<li>Dates are stored and shown in UTC (UK time in winter).</li>
+<li>One currency label per company (GBP); costs are not converted.</li></ul></div>
+</main></body></html>

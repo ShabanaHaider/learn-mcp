@@ -1,0 +1,483 @@
+[
+  {
+    "id": 1,
+    "persona": "inventory manager",
+    "prompt": "How is our stock looking overall? Give me the dashboard.",
+    "expect": {
+      "tool": "show_inventory_dashboard",
+      "arguments": {},
+      "widget": "ui://stockroom-inventory/inventory-dashboard.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 2,
+    "persona": "store staff",
+    "prompt": "Show me all our products and how many we have of each.",
+    "expect": {
+      "tool": "list_products",
+      "arguments": {},
+      "widget": "ui://stockroom-inventory/stock-table.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 3,
+    "persona": "inventory manager",
+    "prompt": "Which products are running low or already out of stock?",
+    "expect": {
+      "tool": "list_products",
+      "arguments": {
+        "filter": "low_or_out"
+      },
+      "widget": "ui://stockroom-inventory/stock-table.html",
+      "alsoAcceptable": [
+        "suggest_reorders",
+        "show_inventory_dashboard"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 4,
+    "persona": "store staff",
+    "prompt": "What's completely out of stock right now?",
+    "expect": {
+      "tool": "list_products",
+      "arguments": {
+        "filter": "out"
+      },
+      "widget": "ui://stockroom-inventory/stock-table.html",
+      "alsoAcceptable": [
+        "show_inventory_dashboard"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 5,
+    "persona": "store staff",
+    "prompt": "I've just emailed PO-1003 to Karachi Oil Mills. Please record that it's been placed.",
+    "expect": {
+      "tool": "place_purchase_order",
+      "arguments": {
+        "po_no": "PO-1003"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": "Placing is a separate step from approval: the delivery date counts from here."
+  },
+  {
+    "id": 6,
+    "persona": "inventory manager",
+    "prompt": "What should we reorder this week, and from which suppliers?",
+    "expect": {
+      "tool": "suggest_reorders",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": [
+        "list_products",
+        "open_reorder_form"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 7,
+    "persona": "inventory manager",
+    "prompt": "Who are our suppliers and what are their payment terms?",
+    "expect": {
+      "tool": "list_suppliers",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 8,
+    "persona": "inventory manager",
+    "prompt": "Who changed things in Stockroom recently? Show me the activity log.",
+    "expect": {
+      "tool": "list_audit_log",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 9,
+    "persona": "inventory manager",
+    "prompt": "Which purchase orders are still open?",
+    "expect": {
+      "tool": "list_purchase_orders",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 10,
+    "persona": "inventory manager",
+    "prompt": "We paid Karachi Oil Mills for PO-1003 this morning by bank transfer. Record the payment.",
+    "expect": {
+      "tool": "record_po_payment",
+      "arguments": {
+        "po_no": "PO-1003"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": "Managers only; a delivery can only be received after this."
+  },
+  {
+    "id": 11,
+    "persona": "store staff",
+    "prompt": "Show me purchase order PO-1002.",
+    "expect": {
+      "tool": "show_purchase_order",
+      "arguments": {
+        "po_no": "PO-1002"
+      },
+      "widget": "ui://stockroom-inventory/purchase-order.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 12,
+    "persona": "store staff",
+    "prompt": "Which companies am I connected to in Stockroom?",
+    "expect": {
+      "tool": "list_my_companies",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 13,
+    "persona": "store staff",
+    "prompt": "I want to reorder cooking oil from Karachi Oil Mills.",
+    "expect": {
+      "tool": "open_reorder_form",
+      "arguments": {
+        "supplier": {
+          "contains": "karachi"
+        }
+      },
+      "widget": "ui://stockroom-inventory/reorder-form.html",
+      "alsoAcceptable": [
+        "create_purchase_order"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 14,
+    "persona": "inventory manager",
+    "prompt": "Place a purchase order with Punjab Grain Traders for 100 bags of Basmati Rice 5kg.",
+    "expect": {
+      "tool": "open_reorder_form",
+      "arguments": {
+        "supplier": {
+          "contains": "punjab"
+        }
+      },
+      "widget": "ui://stockroom-inventory/reorder-form.html",
+      "alsoAcceptable": [
+        "create_purchase_order"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 15,
+    "persona": "inventory manager",
+    "prompt": "Approve PO-1003.",
+    "expect": {
+      "tool": "approve_purchase_order",
+      "arguments": {
+        "po_no": "PO-1003"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 16,
+    "persona": "store staff",
+    "prompt": "The tea delivery for PO-1002 just arrived. Mark it as received.",
+    "expect": {
+      "tool": "receive_purchase_order",
+      "arguments": {
+        "po_no": "PO-1002"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 17,
+    "persona": "inventory manager",
+    "prompt": "Cancel purchase order PO-1003, the supplier can't deliver this month.",
+    "expect": {
+      "tool": "cancel_purchase_order",
+      "arguments": {
+        "po_no": "PO-1003"
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 18,
+    "persona": "store staff",
+    "prompt": "We just sold 12 bottles of Cooking Oil 1L. Record it.",
+    "expect": {
+      "tool": "record_stock_movement",
+      "arguments": {
+        "kind": "sale",
+        "quantity": 12
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 19,
+    "persona": "store staff",
+    "prompt": "I counted the packing tape and we have 5 rolls fewer than the system says. Correct it.",
+    "expect": {
+      "tool": "record_stock_movement",
+      "arguments": {
+        "kind": "adjustment",
+        "quantity": -5
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 20,
+    "persona": "store staff",
+    "prompt": "Start a purchase order for me: 50 bags of Sugar 5kg. I'll add more later.",
+    "expect": {
+      "tool": "add_to_po_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 21,
+    "persona": "store staff",
+    "prompt": "What's in my purchase order draft so far?",
+    "expect": {
+      "tool": "view_po_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 22,
+    "persona": "store staff",
+    "prompt": "My draft looks right. Submit it.",
+    "expect": {
+      "tool": "submit_po_draft",
+      "arguments": {},
+      "widget": "ui://stockroom-inventory/purchase-order.html",
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 23,
+    "persona": "store staff",
+    "prompt": "Throw away my purchase order draft, I want to start again.",
+    "expect": {
+      "tool": "clear_po_draft",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 24,
+    "persona": "inventory manager",
+    "prompt": "Add a new supplier: Sindh Spices, orders@sindh-spices.example, they deliver in 6 days.",
+    "expect": {
+      "tool": "add_supplier",
+      "arguments": {
+        "lead_time_days": 6,
+        "email": {
+          "contains": "sindh-spices"
+        }
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 25,
+    "persona": "inventory manager",
+    "prompt": "Add a product: Red Chilli Powder 200g, SKU CHILLI-200, from Sindh Spices, costs 1.50, reorder at 40, order 100 at a time.",
+    "expect": {
+      "tool": "add_product",
+      "arguments": {
+        "sku": {
+          "contains": "chilli"
+        }
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 26,
+    "persona": "inventory manager",
+    "prompt": "What is our approval limit, and who approves purchase orders?",
+    "expect": {
+      "tool": "get_company_playbook",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": [
+        "get_company_settings"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 27,
+    "persona": "inventory manager",
+    "prompt": "Set our approval limit to 500 so small orders go through without me.",
+    "expect": {
+      "tool": "update_company_playbook",
+      "arguments": {
+        "approval_limit": 500
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  },
+  {
+    "id": 28,
+    "persona": "inventory manager",
+    "prompt": "Which currency does Stockroom use for our company?",
+    "expect": {
+      "tool": "get_company_settings",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": [
+        "get_company_playbook"
+      ]
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 29,
+    "persona": "inventory manager",
+    "prompt": "Who has access to our Stockroom account?",
+    "expect": {
+      "tool": "list_company_members",
+      "arguments": {},
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": true,
+    "runThroughConnector": true,
+    "note": ""
+  },
+  {
+    "id": 30,
+    "persona": "inventory manager",
+    "prompt": "Invite ali@example.com to our team as staff.",
+    "expect": {
+      "tool": "invite_member",
+      "arguments": {
+        "email": {
+          "contains": "ali@"
+        }
+      },
+      "widget": null,
+      "alsoAcceptable": []
+    },
+    "readOnly": false,
+    "runThroughConnector": false,
+    "note": ""
+  }
+]
